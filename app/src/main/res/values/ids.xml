@@ -846,6 +846,7 @@
   <item type="id" name="btn_monospace" />
   <item type="id" name="btn_link" />
   <item type="id" name="btn_quote" />
+  <item type="id" name="btn_replyInAnotherChat" />
   <item type="id" name="btn_inlinePlayPause" />
   <item type="id" name="btn_inlineClose" />
   <item type="id" name="btn_inlineOpen" />

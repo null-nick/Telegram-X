@@ -55,8 +55,17 @@ public class MessageTextSelection implements Text.SelectionDelegate {
   @Override
   public boolean canQuote () {
     MessagesController controller = message.messagesController();
-    return controller != null && !message.isDestroyed() && canCopy() &&
-      (canQuoteInChat(controller) || canQuoteInAnotherChat());
+    return controller != null && !message.isDestroyed() && canQuoteInChat(controller);
+  }
+
+  @Override
+  public boolean canReplyInAnotherChat () {
+    return !message.isDestroyed() && message.lastMessageProperties().canBeRepliedInAnotherChat;
+  }
+
+  @Override
+  public boolean canTranslate () {
+    return !message.isDestroyed() && message.isTranslatable();
   }
 
   private boolean canQuoteInChat (MessagesController controller) {
@@ -69,8 +78,12 @@ public class MessageTextSelection implements Text.SelectionDelegate {
     return isAllowedToPost && tdlib.canSendBasicMessage(chatId);
   }
 
-  private boolean canQuoteInAnotherChat () {
-    return message.lastMessageProperties().canBeRepliedInAnotherChat;
+  private static TdApi.InputTextQuote newQuote (String quote, int position) {
+    return new TdApi.InputTextQuote(
+      new TdApi.FormattedText(quote, null),
+      new TdApi.RichText[0],
+      position
+    );
   }
 
   @Override
@@ -79,18 +92,9 @@ public class MessageTextSelection implements Text.SelectionDelegate {
     if (controller == null || !canQuote()) {
       return;
     }
-    TdApi.InputTextQuote inputQuote = new TdApi.InputTextQuote(
-      new TdApi.FormattedText(quote, null),
-      new TdApi.RichText[0],
-      position
-    );
-    if (!canQuoteInChat(controller)) {
-      quoteInAnotherChat(controller, inputQuote);
-      return;
-    }
     controller.showReply(
       new MessageWithProperties(message.getMessage(), message.lastMessageProperties()),
-      inputQuote,
+      newQuote(quote, position),
       0,
       "",
       true,
@@ -98,7 +102,24 @@ public class MessageTextSelection implements Text.SelectionDelegate {
     );
   }
 
-  private void quoteInAnotherChat (MessagesController controller, TdApi.InputTextQuote quote) {
+  @Override
+  public void onTranslateRequested (String text) {
+    MessagesController controller = message.messagesController();
+    if (controller != null && canTranslate()) {
+      controller.translateText(
+        new TdApi.FormattedText(text, null),
+        message.getOriginalMessageLanguage()
+      );
+    }
+  }
+
+  @Override
+  public void onReplyInAnotherChatRequested (String quote, int position) {
+    MessagesController controller = message.messagesController();
+    if (controller == null || !canReplyInAnotherChat()) {
+      return;
+    }
+    TdApi.InputTextQuote inputQuote = newQuote(quote, position);
     Tdlib tdlib = controller.tdlib();
     MessageWithProperties source = new MessageWithProperties(
       message.getMessage(),
@@ -113,8 +134,13 @@ public class MessageTextSelection implements Text.SelectionDelegate {
         TdApi.MessageSendOptions sendOptions,
         ArrayList<TdApi.Function<?>> functions
       ) {
-        MessagesController.ReplyInfo replyInfo =
-          new MessagesController.ReplyInfo(tdlib, source, quote, 0, "").withTopic(chatId, null);
+        MessagesController.ReplyInfo replyInfo = new MessagesController.ReplyInfo(
+          tdlib,
+          source,
+          inputQuote,
+          0,
+          ""
+        ).withTopic(chatId, null);
         TdApi.DraftMessage draft = new TdApi.DraftMessage(
           replyInfo.toInputMessageReply(),
           (int) tdlib.currentTime(TimeUnit.SECONDS),

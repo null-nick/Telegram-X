@@ -396,6 +396,13 @@ class TextSelectionOverlay implements FactorAnimator.Target {
     return delegate == null || delegate.canCopy();
   }
 
+  private static void setItemAvailable (Menu menu, int id, boolean isAvailable) {
+    MenuItem item = menu.findItem(id);
+    if (item != null) {
+      item.setVisible(isAvailable).setEnabled(isAvailable);
+    }
+  }
+
   private void startActionMode () {
     ActionMode.Callback callback = new ActionMode.Callback() {
       @Override
@@ -403,10 +410,20 @@ class TextSelectionOverlay implements FactorAnimator.Target {
         if (canCopy()) {
           menu.add(Menu.NONE, android.R.id.copy, 0, android.R.string.copy)
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
-          menu.add(Menu.NONE, R.id.btn_quote, 1, Lang.getString(R.string.TextFormatQuote))
+        }
+        menu.add(Menu.NONE, R.id.btn_quote, 1, Lang.getString(R.string.TextFormatQuote))
+          .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
+        menu.add(
+          Menu.NONE,
+          R.id.btn_replyInAnotherChat,
+          2,
+          Lang.getString(R.string.ReplyInAnotherChat)
+        ).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
+        if (canCopy()) {
+          menu.add(Menu.NONE, android.R.id.selectAll, 3, android.R.string.selectAll)
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
         }
-        menu.add(Menu.NONE, android.R.id.selectAll, 2, android.R.string.selectAll)
+        menu.add(Menu.NONE, R.id.btn_translate, 4, Lang.getString(R.string.Translate))
           .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
         if (canCopy()) {
           addProcessTextItems(menu);
@@ -416,13 +433,14 @@ class TextSelectionOverlay implements FactorAnimator.Target {
 
       @Override
       public boolean onPrepareActionMode (ActionMode mode, Menu menu) {
-        boolean canSelectAll = !selection.isAllSelected();
-        menu.findItem(android.R.id.selectAll).setVisible(canSelectAll).setEnabled(canSelectAll);
-        MenuItem quoteItem = menu.findItem(R.id.btn_quote);
-        if (quoteItem != null) {
-          boolean isQuoteAvailable = delegate != null && delegate.canQuote();
-          quoteItem.setVisible(isQuoteAvailable).setEnabled(isQuoteAvailable);
-        }
+        setItemAvailable(menu, android.R.id.selectAll, !selection.isAllSelected());
+        setItemAvailable(menu, R.id.btn_quote, delegate != null && delegate.canQuote());
+        setItemAvailable(
+          menu,
+          R.id.btn_replyInAnotherChat,
+          delegate != null && delegate.canReplyInAnotherChat()
+        );
+        setItemAvailable(menu, R.id.btn_translate, delegate != null && delegate.canTranslate());
         return true;
       }
 
@@ -511,7 +529,7 @@ class TextSelectionOverlay implements FactorAnimator.Target {
           .setType("text/plain")
           .setClassName(activity.packageName, activity.name)
           .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true);
-        menu.add(Menu.NONE, Menu.NONE, 3 + i, activity.loadLabel(packageManager))
+        menu.add(Menu.NONE, Menu.NONE, 5 + i, activity.loadLabel(packageManager))
           .setIntent(intent)
           .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
       }
@@ -543,12 +561,20 @@ class TextSelectionOverlay implements FactorAnimator.Target {
       }
       updateHandles();
       actionMode.invalidate();
-    } else if (id == R.id.btn_quote) {
+    } else if (id == R.id.btn_quote || id == R.id.btn_replyInAnotherChat) {
       String selectedText = selection.getSelectedText();
       int quotePosition = selection.start;
       text.dismissSelection(true);
-      if (delegate != null) {
+      if (delegate != null && id == R.id.btn_quote) {
         delegate.onQuoteRequested(selectedText, quotePosition);
+      } else if (delegate != null) {
+        delegate.onReplyInAnotherChatRequested(selectedText, quotePosition);
+      }
+    } else if (id == R.id.btn_translate) {
+      String selectedText = selection.getSelectedText();
+      text.dismissSelection(true);
+      if (delegate != null) {
+        delegate.onTranslateRequested(selectedText);
       }
     } else if (id == android.R.id.copy && canCopy()) {
       String selectedText = selection.getSelectedText();

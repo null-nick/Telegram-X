@@ -147,6 +147,7 @@ import org.thunderdog.challegram.data.TGMessageSticker;
 import org.thunderdog.challegram.data.TGSwitchInline;
 import org.thunderdog.challegram.data.TGUser;
 import org.thunderdog.challegram.data.ThreadInfo;
+import org.thunderdog.challegram.data.TranslationsManager;
 // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
 import org.thunderdog.challegram.data.MessageTopics;
 import org.thunderdog.challegram.data.ForumHistory;
@@ -14934,6 +14935,27 @@ public class MessagesController extends ViewController<MessagesController.Argume
       translationPopup.setDismissListener(popup -> translationPopup = null);
       hideCursorsForInputView();
     }
+  }
+
+  public void translateText (TdApi.FormattedText text, @Nullable String originalLanguage) {
+    translationPopup = new TranslationControllerV2.Wrapper(context, tdlib, this);
+    TranslationsManager.Translatable translatable = new TranslationsManager.Translatable() {
+      @Nullable
+      @Override
+      public String getOriginalMessageLanguage () {
+        return originalLanguage;
+      }
+
+      @Override
+      public TdApi.FormattedText getTextToTranslate () {
+        return text;
+      }
+    };
+    translationPopup.setArguments(new TranslationControllerV2.Args(translatable));
+    translationPopup.setTextColorSet(TextColorSets.Regular.NORMAL);
+    translationPopup.show();
+    translationPopup.setDismissListener(popup -> translationPopup = null);
+    hideCursorsForInputView();
   }
 
   public void stopTranslateMessages (TGMessage message) {
