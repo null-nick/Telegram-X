@@ -413,12 +413,6 @@ class TextSelectionOverlay implements FactorAnimator.Target {
         }
         menu.add(Menu.NONE, R.id.btn_quote, 1, Lang.getString(R.string.TextFormatQuote))
           .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
-        menu.add(
-          Menu.NONE,
-          R.id.btn_replyInAnotherChat,
-          2,
-          Lang.getString(R.string.ReplyInAnotherChat)
-        ).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
         if (canCopy()) {
           menu.add(Menu.NONE, android.R.id.selectAll, 3, android.R.string.selectAll)
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
@@ -435,11 +429,6 @@ class TextSelectionOverlay implements FactorAnimator.Target {
       public boolean onPrepareActionMode (ActionMode mode, Menu menu) {
         setItemAvailable(menu, android.R.id.selectAll, !selection.isAllSelected());
         setItemAvailable(menu, R.id.btn_quote, delegate != null && delegate.canQuote());
-        setItemAvailable(
-          menu,
-          R.id.btn_replyInAnotherChat,
-          delegate != null && delegate.canReplyInAnotherChat()
-        );
         setItemAvailable(menu, R.id.btn_translate, delegate != null && delegate.canTranslate());
         return true;
       }
@@ -561,14 +550,12 @@ class TextSelectionOverlay implements FactorAnimator.Target {
       }
       updateHandles();
       actionMode.invalidate();
-    } else if (id == R.id.btn_quote || id == R.id.btn_replyInAnotherChat) {
+    } else if (id == R.id.btn_quote) {
       String selectedText = selection.getSelectedText();
       int quotePosition = selection.start;
       text.dismissSelection(true);
-      if (delegate != null && id == R.id.btn_quote) {
+      if (delegate != null) {
         delegate.onQuoteRequested(selectedText, quotePosition);
-      } else if (delegate != null) {
-        delegate.onReplyInAnotherChatRequested(selectedText, quotePosition);
       }
     } else if (id == R.id.btn_translate) {
       String selectedText = selection.getSelectedText();

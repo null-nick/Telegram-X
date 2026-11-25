@@ -56,12 +56,12 @@ public class MessageTextSelection implements Text.SelectionDelegate {
   @Override
   public boolean canQuote () {
     MessagesController controller = message.messagesController();
-    return controller != null && !message.isDestroyed() && canQuoteInChat(controller);
+    return controller != null && !message.isDestroyed() &&
+      (canQuoteInChat(controller) || canQuoteInAnotherChat());
   }
 
-  @Override
-  public boolean canReplyInAnotherChat () {
-    return !message.isDestroyed() && message.lastMessageProperties().canBeRepliedInAnotherChat;
+  private boolean canQuoteInAnotherChat () {
+    return message.lastMessageProperties().canBeRepliedInAnotherChat;
   }
 
   @Override
@@ -93,9 +93,14 @@ public class MessageTextSelection implements Text.SelectionDelegate {
     if (controller == null || !canQuote()) {
       return;
     }
+    TdApi.InputTextQuote inputQuote = newQuote(quote, position);
+    if (!canQuoteInChat(controller)) {
+      quoteInAnotherChat(controller, inputQuote);
+      return;
+    }
     controller.showReply(
       new MessageWithProperties(message.getMessage(), message.lastMessageProperties()),
-      newQuote(quote, position),
+      inputQuote,
       0,
       "",
       true,
@@ -114,13 +119,7 @@ public class MessageTextSelection implements Text.SelectionDelegate {
     }
   }
 
-  @Override
-  public void onReplyInAnotherChatRequested (String quote, int position) {
-    MessagesController controller = message.messagesController();
-    if (controller == null || !canReplyInAnotherChat()) {
-      return;
-    }
-    TdApi.InputTextQuote inputQuote = newQuote(quote, position);
+  private void quoteInAnotherChat (MessagesController controller, TdApi.InputTextQuote inputQuote) {
     Tdlib tdlib = controller.tdlib();
     MessageWithProperties source = new MessageWithProperties(
       message.getMessage(),
