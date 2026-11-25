@@ -26,6 +26,7 @@ import org.thunderdog.challegram.util.text.Text;
 import java.util.ArrayList;
 import java.util.concurrent.TimeUnit;
 
+import tgx.td.ChatId;
 import tgx.td.data.MessageWithProperties;
 
 public class MessageTextSelection implements Text.SelectionDelegate {
@@ -75,7 +76,7 @@ public class MessageTextSelection implements Text.SelectionDelegate {
     Tdlib tdlib = controller.tdlib();
     long chatId = controller.getChatId();
     boolean isAllowedToPost = !controller.isChannel() || tdlib.isAdminOrOwner(chatId);
-    return isAllowedToPost && tdlib.canSendBasicMessage(chatId);
+    return isAllowedToPost && !ChatId.isSecret(chatId) && tdlib.canSendBasicMessage(chatId);
   }
 
   private static TdApi.InputTextQuote newQuote (String quote, int position) {
