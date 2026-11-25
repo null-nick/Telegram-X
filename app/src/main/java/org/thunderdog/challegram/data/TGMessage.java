@@ -10398,7 +10398,11 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
   }
 
   public boolean canSelectText (Text text) {
-    return text != null && text == getTextSelectionLayout() && canBeSaved() && canCopyText();
+    return text != null && text == getTextSelectionLayout();
+  }
+
+  public boolean canCopyText (Text text) {
+    return canBeSaved() && canCopyText();
   }
 
   public boolean isTranslatable () {

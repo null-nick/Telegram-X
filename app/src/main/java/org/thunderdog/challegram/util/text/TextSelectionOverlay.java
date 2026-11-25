@@ -392,16 +392,25 @@ class TextSelectionOverlay implements FactorAnimator.Target {
     }
   }
 
+  private boolean canCopy () {
+    return delegate == null || delegate.canCopy();
+  }
+
   private void startActionMode () {
     ActionMode.Callback callback = new ActionMode.Callback() {
       @Override
       public boolean onCreateActionMode (ActionMode mode, Menu menu) {
-        menu.add(Menu.NONE, android.R.id.copy, 0, android.R.string.copy).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
-        menu.add(Menu.NONE, R.id.btn_quote, 1, Lang.getString(R.string.TextFormatQuote))
-          .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
+        if (canCopy()) {
+          menu.add(Menu.NONE, android.R.id.copy, 0, android.R.string.copy)
+            .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+          menu.add(Menu.NONE, R.id.btn_quote, 1, Lang.getString(R.string.TextFormatQuote))
+            .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
+        }
         menu.add(Menu.NONE, android.R.id.selectAll, 2, android.R.string.selectAll)
           .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
-        addProcessTextItems(menu);
+        if (canCopy()) {
+          addProcessTextItems(menu);
+        }
         return canSelect();
       }
 
@@ -541,7 +550,7 @@ class TextSelectionOverlay implements FactorAnimator.Target {
       if (delegate != null) {
         delegate.onQuoteRequested(selectedText, quotePosition);
       }
-    } else if (id == android.R.id.copy) {
+    } else if (id == android.R.id.copy && canCopy()) {
       String selectedText = selection.getSelectedText();
       text.dismissSelection(true);
       UI.copyText(selectedText, R.string.CopiedText);

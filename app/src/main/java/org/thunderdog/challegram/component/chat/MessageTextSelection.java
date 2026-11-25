@@ -48,9 +48,14 @@ public class MessageTextSelection implements Text.SelectionDelegate {
   }
 
   @Override
+  public boolean canCopy () {
+    return message.canCopyText(text);
+  }
+
+  @Override
   public boolean canQuote () {
     MessagesController controller = message.messagesController();
-    return controller != null && !message.isDestroyed() &&
+    return controller != null && !message.isDestroyed() && canCopy() &&
       (canQuoteInChat(controller) || canQuoteInAnotherChat());
   }
 

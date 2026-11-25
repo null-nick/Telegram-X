@@ -802,17 +802,24 @@ public class TGMessageFile extends TGMessage {
 
   @Override
   public boolean canSelectText (Text text) {
-    if (text == null) {
-      return false;
-    }
-    for (int i = 0; i < filesList.size(); i++) {
+    return findCaptionFile(text) != null;
+  }
+
+  @Override
+  public boolean canCopyText (Text text) {
+    CaptionedFile file = findCaptionFile(text);
+    TdApi.Message message = file != null ? getMessage(file.messageId) : null;
+    return message != null && message.canBeSaved && TD.canCopyText(message);
+  }
+
+  private @Nullable CaptionedFile findCaptionFile (@Nullable Text text) {
+    for (int i = 0; text != null && i < filesList.size(); i++) {
       CaptionedFile file = filesList.get(i);
       if (file.captionWrapper != null && file.captionWrapper.getCurrent() == text) {
-        TdApi.Message message = getMessage(file.messageId);
-        return message != null && message.canBeSaved && TD.canCopyText(message);
+        return file;
       }
     }
-    return false;
+    return null;
   }
 
   @Override

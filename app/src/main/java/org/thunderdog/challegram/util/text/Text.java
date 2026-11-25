@@ -4813,6 +4813,7 @@ public class Text implements Runnable, Emoji.CountLimiter, CounterTextPart, List
 
   public interface SelectionDelegate {
     boolean canSelect ();
+    default boolean canCopy () { return true; }
     default boolean canQuote () { return false; }
     default float getOffsetX () { return 0f; }
     default float getOffsetY () { return 0f; }
