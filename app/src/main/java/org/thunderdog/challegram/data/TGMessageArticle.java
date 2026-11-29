@@ -1,21 +1,39 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * This file is a part of Telegram X
+ * Copyright © 2014 (tgx-android@pm.me)
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * File created on 23/11/2026
+ */
+
 package org.thunderdog.challegram.data;
 
 import android.graphics.Canvas;
 import android.view.View;
+
 import androidx.annotation.NonNull;
+
 import org.drinkless.tdlib.TdApi;
+
 import org.thunderdog.challegram.R;
 import org.thunderdog.challegram.component.chat.MessageView;
 import org.thunderdog.challegram.component.chat.MessagesManager;
 import org.thunderdog.challegram.data.article.ArticleCodec;
+import org.thunderdog.challegram.data.article.ArticleNavigation;
 import org.thunderdog.challegram.loader.Receiver;
 import org.thunderdog.challegram.telegram.TdlibUi;
+import org.thunderdog.challegram.tool.Paints;
 import org.thunderdog.challegram.tool.Screen;
 import org.thunderdog.challegram.tool.UI;
 import org.thunderdog.challegram.util.text.Text;
 import org.thunderdog.challegram.util.text.TextWrapper;
-import org.thunderdog.challegram.tool.Paints;
 import org.thunderdog.challegram.widget.ArticleBodyView;
 
 import java.util.ArrayList;
@@ -35,6 +53,8 @@ public final class TGMessageArticle extends TGMessage implements Text.ClickCallb
 
   private TdApi.RichMessage article;
   private TdApi.RichMessage displayArticle;
+  private final PageBlockExpandableQuote.State quoteState =
+    new PageBlockExpandableQuote.State(this::rebuildArticle);
   private List<PageBlock> blocks;
   private List<Row> rows = Collections.emptyList();
   private int width, height, bodyHeight, revision, requestGeneration;
@@ -67,8 +87,11 @@ public final class TGMessageArticle extends TGMessage implements Text.ClickCallb
   @Override protected void buildContent (int maxWidth) {
     width = maxWidth;
     if (blocks == null) {
-      if (displayArticle == null) displayArticle = ArticleCodec.copy(article, TdApi.RichMessage.class);
-      blocks = PageBlock.parseArticle(controller(), displayArticle, this);
+      if (displayArticle == null) {
+        displayArticle = ArticleCodec.copy(article, TdApi.RichMessage.class);
+        quoteState.expanded.clear();
+      }
+      blocks = PageBlock.parseArticle(controller(), displayArticle, this, quoteState);
       ArrayList<PageBlockMedia> media = new ArrayList<>();
       for (PageBlock block : blocks) {
         block.setIsChatContent();
@@ -160,7 +183,8 @@ public final class TGMessageArticle extends TGMessage implements Text.ClickCallb
   }
 
   public boolean scrollToAnchor (ArticleBodyView view, String anchor) {
-    if (displayArticle != null && org.thunderdog.challegram.data.article.ArticleNavigation.revealAnchor(displayArticle, anchor)) {
+    if (displayArticle != null &&
+        ArticleNavigation.revealAnchor(displayArticle, anchor, quoteState.expanded)) {
       rebuildArticle();
       return view.scrollToLoadedAnchor(this, anchor);
     }

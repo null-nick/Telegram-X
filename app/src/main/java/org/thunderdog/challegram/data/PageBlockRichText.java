@@ -24,6 +24,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.drinkless.tdlib.TdApi;
+
 import org.thunderdog.challegram.R;
 import org.thunderdog.challegram.component.dialogs.ChatView;
 import org.thunderdog.challegram.core.Lang;
@@ -64,10 +65,12 @@ import me.vkryl.android.animator.BoolAnimator;
 import me.vkryl.android.util.ClickHelper;
 import me.vkryl.core.ColorUtils;
 import me.vkryl.core.DateUtils;
+import me.vkryl.core.lambda.Destroyable;
+
 import tgx.td.ChatId;
 import tgx.td.Td;
 
-public class PageBlockRichText extends PageBlock {
+public class PageBlockRichText extends PageBlock implements Destroyable {
   public static final float TEXT_HORIZONTAL_OFFSET = 16f;
   private static final float TEXT_HORIZONTAL_OFFSET_PRE_BLOCK = 14f;
   private static final float TEXT_HORIZONTAL_OFFSET_PULL_QUOTE = 22f;
@@ -311,6 +314,9 @@ public class PageBlockRichText extends PageBlock {
       text = title;
     }*/
     context.runOnUiThreadOptional(() -> {
+      if (this.text == null) {
+        return;
+      }
       int avatarSize = (getComputedHeight() - Screen.dp(8f) * 2);
       avatarFile = context.tdlib().chatAvatar(chat.id);
       avatarPlaceholder = context.tdlib().chatPlaceholder(chat, false, Screen.px(avatarSize / 2f), null);
@@ -427,7 +433,8 @@ public class PageBlockRichText extends PageBlock {
 
   @Override
   public int getChildAnchorTop (@NonNull String anchor, int viewWidth) {
-    Text text = this.text != null ? this.text.get(viewWidth) : null;
+    Text text = this.text != null && viewWidth > 0 ?
+      this.text.get(getTextMaxWidth(viewWidth)) : null;
     if (text != null) {
       int lineIndex = text.findAnchorLineIndex(anchor);
       if (lineIndex > 0) {
@@ -438,6 +445,19 @@ public class PageBlockRichText extends PageBlock {
   }
 
   private @Nullable TextWrapper text, subtitle;
+
+  @Override
+  public void performDestroy () {
+    if (text != null) {
+      text.performDestroy();
+      text = null;
+    }
+    if (subtitle != null) {
+      subtitle.performDestroy();
+      subtitle = null;
+    }
+  }
+
   private boolean articleRtl;
 
   public void setArticleRtl (boolean rtl) {
@@ -519,12 +539,18 @@ public class PageBlockRichText extends PageBlock {
     return Math.max(getMinimumContentPadding(false), getTextHorizontalPadding());
   }
 
+  protected final int getQuoteTextInset () {
+    return getTextPaddingLeft() + quoteLevel * Screen.dp(QUOTE_OFFSET);
+  }
+
+  private int getTextMaxWidth (int rowWidth) {
+    return Math.max(1, rowWidth - getQuoteTextInset() - getTextPaddingRight());
+  }
+
   @Override
   protected int computeHeight (View view, int width) {
     if (text != null) {
-      final int paddingLeft = getTextPaddingLeft();
-      final int paddingRight = getTextPaddingRight();
-      final int textMaxWidth = width - paddingLeft - paddingRight - (quoteLevel * Screen.dp(QUOTE_OFFSET));
+      final int textMaxWidth = getTextMaxWidth(width);
       Text text = this.text.prepare(textMaxWidth);
       if (subtitle != null) {
         subtitle.prepare(textMaxWidth);

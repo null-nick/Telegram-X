@@ -1,10 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 package org.thunderdog.challegram.data.article;
 
-import org.drinkless.tdlib.TdApi;
 import org.junit.Test;
+
+import org.drinkless.tdlib.TdApi;
+
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
+
 import static org.junit.Assert.*;
 
 public class ArticleInteractionTest {
@@ -70,6 +75,33 @@ public class ArticleInteractionTest {
     assertFalse(ArticleNavigation.revealAnchor(article, "absent")); assertFalse(outer.isOpen);
     assertTrue(ArticleNavigation.revealAnchor(article, "end")); assertFalse(outer.isOpen);
     assertTrue(ArticleNavigation.revealAnchor(article, "target")); assertTrue(outer.isOpen); assertTrue(inner.isOpen); assertFalse(sibling.isOpen);
+  }
+
+  @Test
+  public void referenceInsideClosedQuoteOpensItsEnclosingSection () {
+    TdApi.PageBlock reference = new TdApi.PageBlockParagraph(
+      new TdApi.RichTextReference("note", text("footnote"))
+    );
+    TdApi.PageBlockDetails section = new TdApi.PageBlockDetails(
+      text("details"),
+      new TdApi.PageBlock[] {reference},
+      false
+    );
+    TdApi.PageBlockExpandableBlockQuote quote = new TdApi.PageBlockExpandableBlockQuote(
+      new TdApi.PageBlock[] {section},
+      text("")
+    );
+    TdApi.PageBlock other = new TdApi.PageBlockExpandableBlockQuote(
+      new TdApi.PageBlock[0],
+      text("")
+    );
+    TdApi.PageBlock[] blocks = {other, quote};
+    TdApi.RichMessage article = new TdApi.RichMessage(blocks, false, true);
+    Set<TdApi.PageBlockExpandableBlockQuote> expanded =
+      Collections.newSetFromMap(new IdentityHashMap<>());
+    assertTrue(ArticleNavigation.revealAnchor(article, "note", expanded));
+    assertTrue(section.isOpen);
+    assertEquals(Collections.singleton(quote), expanded);
   }
 
   @Test public void historyRestoresSelectionAndDropsRedoWithoutSharingArrays () {

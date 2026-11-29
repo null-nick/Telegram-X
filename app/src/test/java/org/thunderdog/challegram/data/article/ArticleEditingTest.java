@@ -20,7 +20,14 @@ public class ArticleEditingTest {
       new TdApi.InputPageBlockDivider(), new TdApi.InputPageBlockMathematicalExpression("\\sqrt{x}"), new TdApi.InputPageBlockAnchor("anchor"),
       new TdApi.InputPageBlockList(new TdApi.InputPageBlockListItem[] {new TdApi.InputPageBlockListItem(new TdApi.InputPageBlock[] {new TdApi.InputPageBlockParagraph(text("item"))}, true, true, 28, "a")}),
       new TdApi.InputPageBlockBlockQuote(new TdApi.InputPageBlock[] {new TdApi.InputPageBlockParagraph(text("quote"))}, text("author")),
-      new TdApi.InputPageBlockExpandableBlockQuote(text("expandable"), text("author")), new TdApi.InputPageBlockPullQuote(text("pull quote"), text("author")),
+      new TdApi.InputPageBlockExpandableBlockQuote(
+        new TdApi.InputPageBlock[] {new TdApi.InputPageBlockBlockQuote(
+          new TdApi.InputPageBlock[] {new TdApi.InputPageBlockParagraph(text("expandable"))},
+          text("inner author")
+        )},
+        text("author")
+      ),
+      new TdApi.InputPageBlockPullQuote(text("pull quote"), text("author")),
       new TdApi.InputPageBlockPhoto(new TdApi.InputPhoto(file, null, null, new int[0], 800, 600), caption(), true),
       new TdApi.InputPageBlockVideo(new TdApi.InputVideo(file, null, null, 0, new int[0], 10, 640, 480, true), caption(), true),
       new TdApi.InputPageBlockAnimation(new TdApi.InputAnimation(file, null, new int[0], 3, 320, 240), caption(), true),

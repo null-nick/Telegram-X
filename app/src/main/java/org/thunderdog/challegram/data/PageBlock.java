@@ -24,13 +24,14 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.drinkless.tdlib.TdApi;
+
+import org.thunderdog.challegram.R;
+import org.thunderdog.challegram.core.Lang;
 import org.thunderdog.challegram.loader.ComplexReceiver;
 import org.thunderdog.challegram.loader.DoubleImageReceiver;
 import org.thunderdog.challegram.loader.ImageReceiver;
 import org.thunderdog.challegram.loader.Receiver;
 import org.thunderdog.challegram.loader.gif.GifReceiver;
-import org.thunderdog.challegram.R;
-import org.thunderdog.challegram.core.Lang;
 import org.thunderdog.challegram.navigation.ViewController;
 import org.thunderdog.challegram.player.TGPlayerController;
 import org.thunderdog.challegram.telegram.TdlibUi;
@@ -52,6 +53,7 @@ import me.vkryl.android.util.MultipleViewProvider;
 import me.vkryl.android.util.ViewProvider;
 import me.vkryl.android.widget.FrameLayoutFix;
 import me.vkryl.core.ColorUtils;
+
 import tgx.td.Td;
 
 public abstract class PageBlock {
@@ -399,6 +401,7 @@ public abstract class PageBlock {
     private boolean isPost;
     private boolean isClosed;
     private boolean isRichMessage;
+    private PageBlockExpandableQuote.State quoteState;
     private PageBlock coverBlock;
     private final int viewCount;
 
@@ -538,7 +541,17 @@ public abstract class PageBlock {
 
   /** Rich messages have no web page URL or Instant View lifecycle. */
   public static List<PageBlock> parseArticle (ViewController<?> parent, TdApi.RichMessage article, @Nullable Text.ClickCallback callback) {
+    return parseArticle(parent, article, callback, null);
+  }
+
+  public static List<PageBlock> parseArticle (
+    ViewController<?> parent,
+    TdApi.RichMessage article,
+    @Nullable Text.ClickCallback callback,
+    @Nullable PageBlockExpandableQuote.State quoteState
+  ) {
     ParseContext context = new ParseContext(null, article.isRtl, 0, null);
+    context.quoteState = quoteState;
     context.isRichMessage = true;
     List<PageBlock> out = new ArrayList<>();
     for (TdApi.PageBlock block : article.blocks) {
@@ -589,7 +602,28 @@ public abstract class PageBlock {
       }
       case TdApi.PageBlockExpandableBlockQuote.CONSTRUCTOR: {
         TdApi.PageBlockExpandableBlockQuote quote = (TdApi.PageBlockExpandableBlockQuote) block;
-        context.process(new PageBlockExpandableQuote(parent, quote, context.quoteLevel(), openParameters), out);
+        if (context.quoteState != null && context.quoteState.expanded.contains(quote)) {
+          parse(
+            parent,
+            out,
+            context,
+            new TdApi.PageBlockBlockQuote(
+              quote.blocks != null ? quote.blocks : new TdApi.PageBlock[0],
+              quote.credit
+            ),
+            openParameters
+          );
+        }
+        context.process(
+          new PageBlockExpandableQuote(
+            parent,
+            quote,
+            context.quoteLevel(),
+            openParameters,
+            context.quoteState
+          ),
+          out
+        );
         break;
       }
       case TdApi.PageBlockUnsupported.CONSTRUCTOR: {

@@ -1,19 +1,38 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * This file is a part of Telegram X
+ * Copyright © 2014 (tgx-android@pm.me)
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * File created on 23/11/2026
+ */
+
 package org.thunderdog.challegram.ui;
 
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Rect;
 import android.view.View;
+
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
+
 import org.drinkless.tdlib.TdApi;
+
 import org.thunderdog.challegram.R;
 import org.thunderdog.challegram.core.Lang;
 import org.thunderdog.challegram.data.PageBlock;
+import org.thunderdog.challegram.data.PageBlockExpandableQuote;
 import org.thunderdog.challegram.data.PageBlockMedia;
 import org.thunderdog.challegram.data.article.ArticleCodec;
+import org.thunderdog.challegram.data.article.ArticleNavigation;
 import org.thunderdog.challegram.telegram.Tdlib;
 import org.thunderdog.challegram.telegram.TdlibUi;
 import org.thunderdog.challegram.tool.Paints;
@@ -22,6 +41,7 @@ import org.thunderdog.challegram.tool.UI;
 import org.thunderdog.challegram.util.text.Text;
 import org.thunderdog.challegram.util.text.TextWrapper;
 import org.thunderdog.challegram.v.CustomRecyclerView;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -29,6 +49,8 @@ import java.util.List;
 public final class ArticlePreviewController extends RecyclerViewController<TdApi.RichMessage> implements View.OnClickListener, View.OnLongClickListener, Text.ClickCallback {
   private SettingsAdapter adapter;
   private List<PageBlock> blocks;
+  private final PageBlockExpandableQuote.State quoteState =
+    new PageBlockExpandableQuote.State(this::rebuild);
   public ArticlePreviewController (Context context, Tdlib tdlib) { super(context, tdlib); }
   @Override public int getId () { return R.id.controller_articlePreview; }
   @Override public CharSequence getName () { return Lang.getString(R.string.ArticlePreview); }
@@ -60,7 +82,7 @@ public final class ArticlePreviewController extends RecyclerViewController<TdApi
   private PageBlock block (View view) { Object tag = view.getTag(); return tag instanceof ListItem && ((ListItem) tag).getData() instanceof PageBlock ? (PageBlock) ((ListItem) tag).getData() : null; }
   private void rebuild () {
     if (blocks != null) for (PageBlock block : blocks) if (block instanceof me.vkryl.core.lambda.Destroyable) ((me.vkryl.core.lambda.Destroyable) block).performDestroy();
-    blocks = PageBlock.parseArticle(this, getArgumentsStrict(), this);
+    blocks = PageBlock.parseArticle(this, getArgumentsStrict(), this, quoteState);
     ArrayList<ListItem> items = new ArrayList<>(); ArrayList<PageBlockMedia> media = new ArrayList<>();
     for (PageBlock block : blocks) {
       if (block instanceof PageBlockMedia && ((PageBlockMedia) block).bindToList(this, null, media)) media.add((PageBlockMedia) block);
@@ -77,7 +99,9 @@ public final class ArticlePreviewController extends RecyclerViewController<TdApi
   @Override public boolean onLongClick (View view) { PageBlock block = block(view); return block != null && block.onClick(view, true); }
   @Override public TdApi.LinkPreview findLinkPreview (String link) { return null; }
   @Override public boolean onAnchorClick (View view, String anchor) {
-    if (org.thunderdog.challegram.data.article.ArticleNavigation.revealAnchor(getArgumentsStrict(), anchor)) rebuild();
+    if (ArticleNavigation.revealAnchor(getArgumentsStrict(), anchor, quoteState.expanded)) {
+      rebuild();
+    }
     for (int i = 0; i < blocks.size(); i++) {
       PageBlock block = blocks.get(i);
       if (anchor.equals(block.getAnchor()) || block.hasChildAnchor(anchor)) {
