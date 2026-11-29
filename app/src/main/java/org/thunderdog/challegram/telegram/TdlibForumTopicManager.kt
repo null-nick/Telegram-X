@@ -1,6 +1,20 @@
+/*
+ * This file is a part of Telegram X
+ * Copyright © 2014 (tgx-android@pm.me)
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * File created on 21/07/2026
+ */
+
 package org.thunderdog.challegram.telegram
 
-import me.vkryl.core.reference.ReferenceMap
 // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
 import org.drinkless.tdlib.Client
 import org.drinkless.tdlib.TdApi
@@ -9,6 +23,8 @@ import org.drinkless.tdlib.TdApi.*
 // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
 import org.thunderdog.challegram.tool.UI
 // endregion
+
+import me.vkryl.core.reference.ReferenceMap
 
 // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
 /** TDLib/UI-thread adapter for the account's single forum topic store. */
@@ -38,8 +54,20 @@ class TdlibForumTopicManager(private val tdlib: Tdlib) :
     override fun execute(action: Runnable) = tdlib.executeOnTdlibThread(action)
     override fun send(request: TdApi.Function<*>, callback: Client.ResultHandler) =
       tdlib.client().send(request, callback)
-    override fun schedule(delayMs: Long, action: Runnable) =
-      tdlib.runOnTdlibThread(action, delayMs / 1000.0, false)
+    override fun schedule(delayMs: Long, action: Runnable) {
+      val alarm = SetAlarm(delayMs / 1000.0)
+      val callback = Client.ResultHandler { result ->
+        if (result is Ok) {
+          action.run()
+        }
+      }
+      if (tdlib.inTdlibThread()) {
+        // A read update can arrive after this account has started closing its client.
+        tdlib.sendOptional(alarm, callback)
+      } else {
+        tdlib.client().send(alarm, callback)
+      }
+    }
     override fun publish(action: Runnable) = tdlib.runOnUiThread(action)
   }
   private val store = ForumTopicStore(backend)
