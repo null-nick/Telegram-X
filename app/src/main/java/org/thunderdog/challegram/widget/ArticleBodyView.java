@@ -1,4 +1,18 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * This file is a part of Telegram X
+ * Copyright © 2014 (tgx-android@pm.me)
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * File created on 23/11/2026
+ */
+
 package org.thunderdog.challegram.widget;
 
 import android.content.Context;
@@ -11,7 +25,9 @@ import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.widget.TextView;
+
 import org.drinkless.tdlib.TdApi;
+
 import org.thunderdog.challegram.component.chat.MessageViewGroup;
 import org.thunderdog.challegram.component.inline.CustomResultView;
 import org.thunderdog.challegram.core.Lang;
@@ -22,10 +38,14 @@ import org.thunderdog.challegram.theme.Theme;
 import org.thunderdog.challegram.tool.Fonts;
 import org.thunderdog.challegram.tool.Screen;
 import org.thunderdog.challegram.ui.SettingHolder;
-import me.vkryl.core.lambda.Destroyable;
 
 import java.util.ArrayList;
 import java.util.List;
+
+import me.vkryl.android.AnimatorUtils;
+import me.vkryl.android.animatorx.FloatAnimator;
+import me.vkryl.android.animatorx.FloatAnimatorListener;
+import me.vkryl.core.lambda.Destroyable;
 
 /** Real child views preserve native text links, file controls, table scrolling and slideshows. */
 public final class ArticleBodyView extends ViewGroup implements Destroyable {
@@ -36,6 +56,26 @@ public final class ArticleBodyView extends ViewGroup implements Destroyable {
   private final java.util.Set<View> attachedChildren = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
   private TextView expand;
   private PageBlock.ListItemInfo pressedCheckbox;
+  private TdApi.PageBlockDetails movingSection;
+  private int sectionTop, sectionBottom, sectionRevision;
+  private boolean ignoreTouch;
+  private final FloatAnimator disclosure = new FloatAnimator(
+    180L,
+    AnimatorUtils.DECELERATE_INTERPOLATOR,
+    new FloatAnimatorListener() {
+      @Override
+      public void onValueChange (float value) {
+        invalidate();
+      }
+
+      @Override
+      public void onValueChangeFinished (float value, boolean animated) {
+        if (value == 1f) {
+          finishDisclosure();
+        }
+      }
+    }
+  );
   private int boundTop, boundBottom;
   private final Rect viewport = new Rect();
   private final ViewTreeObserver.OnPreDrawListener visibilityListener = () -> {
@@ -60,6 +100,7 @@ public final class ArticleBodyView extends ViewGroup implements Destroyable {
 
   public void setMessage (TGMessageArticle message) {
     if (this.message != message) {
+      finishDisclosure();
       clear();
       this.message = message;
       revision = -1;
@@ -89,9 +130,20 @@ public final class ArticleBodyView extends ViewGroup implements Destroyable {
     clear();
     revision = message.getArticleRevision();
     boundTop = Math.max(0, top - screen); boundBottom = Math.min(message.getArticleBodyHeight(), bottom + screen);
-    for (TGMessageArticle.Row row : message.getArticleRows()) {
-      if (row.top >= boundBottom) break;
-      if (row.top + row.height < boundTop) continue;
+    // The rows following a long section slide into the viewport before layout changes.
+    int end = boundBottom;
+    if (movingSection != null && revision == sectionRevision && boundBottom > sectionTop) {
+      end += sectionBottom - sectionTop;
+    }
+    List<TGMessageArticle.Row> rows = message.getArticleRows();
+    for (int i = 0; i < rows.size(); i++) {
+      TGMessageArticle.Row row = rows.get(i);
+      if (row.top >= end) {
+        break;
+      }
+      if (row.top + row.height < boundTop || (row.top >= boundBottom && row.top < sectionBottom)) {
+        continue;
+      }
       PageBlock block = row.block;
       View child = SettingHolder.create(getContext(), message.tdlib(), block.getRelatedViewType(), null,
         view -> click(view, block), view -> longClick(view, block), message.controller(), null, null).itemView;
@@ -120,10 +172,57 @@ public final class ArticleBodyView extends ViewGroup implements Destroyable {
 
   private void click (View view, PageBlock block) {
     if (message == null || block.onClick(view, false)) return;
-    if (block.getOriginalBlock() instanceof TdApi.PageBlockDetails) {
-      TdApi.PageBlockDetails details = (TdApi.PageBlockDetails) block.getOriginalBlock();
-      details.isOpen = !details.isOpen;
+    if (block.getOriginalBlock() instanceof TdApi.PageBlockDetails details) {
+      toggleSection(details);
+    }
+  }
+
+  private void toggleSection (TdApi.PageBlockDetails details) {
+    finishDisclosure();
+    details.isOpen = !details.isOpen;
+    if (details.isOpen) {
       message.rebuildArticle();
+    }
+    movingSection = details;
+    PageBlock header = null;
+    sectionTop = sectionBottom = 0;
+    for (TGMessageArticle.Row row : message.getArticleRows()) {
+      if (row.block.getOriginalBlock() == details) {
+        header = row.block;
+        sectionTop = sectionBottom = row.top + row.height;
+      } else if (header != null) {
+        if (!row.block.isChildOf(header)) {
+          break;
+        }
+        sectionBottom = row.top + row.height;
+      }
+    }
+    if (!attached || sectionBottom <= sectionTop) {
+      finishDisclosure();
+      return;
+    }
+    sectionRevision = message.getArticleRevision();
+    if (!details.isOpen && boundBottom < message.getArticleBodyHeight()) {
+      revision = -1;
+      requestLayout();
+    }
+    disclosure.setForcedValue(0f);
+    disclosure.setAnimatedValue(1f);
+  }
+
+  private void finishDisclosure () {
+    if (movingSection != null) {
+      boolean closing = !movingSection.isOpen;
+      movingSection = null;
+      disclosure.stopAnimation();
+      if (closing) {
+        message.rebuildArticle();
+      } else if (!visibleRows.isEmpty() &&
+                 visibleRows.get(visibleRows.size() - 1).top >= boundBottom) {
+        revision = -1;
+        requestLayout();
+      }
+      invalidate();
     }
   }
 
@@ -138,6 +237,15 @@ public final class ArticleBodyView extends ViewGroup implements Destroyable {
 
   @Override public boolean dispatchTouchEvent (MotionEvent event) {
     if (message == null || message.messagesController().inSelectMode()) return false;
+    if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+      ignoreTouch = movingSection != null && event.getY() >= sectionTop;
+      if (ignoreTouch) {
+        finishDisclosure();
+      }
+    }
+    if (ignoreTouch) {
+      return true;
+    }
     if (event.getActionMasked() == MotionEvent.ACTION_DOWN) pressedCheckbox = checkboxAt(event.getX(), event.getY());
     if (pressedCheckbox != null) {
       if (event.getActionMasked() == MotionEvent.ACTION_UP) {
@@ -185,11 +293,39 @@ public final class ArticleBodyView extends ViewGroup implements Destroyable {
 
   @Override protected void dispatchDraw (Canvas canvas) {
     if (message == null) return;
+    if (movingSection != null && sectionRevision == revision) {
+      float progress = disclosure.getValue();
+      int hidden = Math.round((sectionBottom - sectionTop) *
+        (movingSection.isOpen ? 1f - progress : progress));
+      int edge = sectionBottom - hidden;
+      int save = canvas.save();
+      if (canvas.clipRect(0, 0, getWidth(), edge)) {
+        drawArticle(canvas, 0, edge);
+      }
+      canvas.restoreToCount(save);
+      save = canvas.save();
+      if (canvas.clipRect(0, edge, getWidth(), getHeight())) {
+        canvas.translate(0, -hidden);
+        drawArticle(canvas, sectionBottom, Integer.MAX_VALUE);
+      }
+      canvas.restoreToCount(save);
+    } else {
+      drawArticle(canvas, 0, Integer.MAX_VALUE);
+    }
+  }
+
+  private void drawArticle (Canvas canvas, int fromY, int toY) {
     int save = canvas.save();
     canvas.clipRect(0, 0, getWidth(), message.getArticleBodyHeight());
     for (int i = 0; i < visibleRows.size(); i++) {
       View child = getChildAt(i);
       TGMessageArticle.Row row = visibleRows.get(i);
+      if (row.top >= toY) {
+        break;
+      }
+      if (row.top + row.height <= fromY) {
+        continue;
+      }
       // Record every bound child, including the overscan window. Hardware display lists
       // survive scrolling: omitting an offscreen row here leaves a permanent blank when
       // RecyclerView moves it onscreen without invalidating this view's display list.
@@ -207,7 +343,9 @@ public final class ArticleBodyView extends ViewGroup implements Destroyable {
       }
     }
     canvas.restoreToCount(save);
-    if (expand != null) drawChild(canvas, expand, getDrawingTime());
+    if (expand != null && message.getArticleBodyHeight() < toY) {
+      drawChild(canvas, expand, getDrawingTime());
+    }
   }
 
   public static ArticleBodyView find (View child) {
@@ -242,6 +380,16 @@ public final class ArticleBodyView extends ViewGroup implements Destroyable {
     else if (child instanceof CustomResultView) { if (attached) ((CustomResultView) child).attach(); else ((CustomResultView) child).detach(); }
   }
   public void attach () { attached = true; for (int i = 0; i < getChildCount(); i++) setAttached(getChildAt(i), true); }
-  public void detach () { attached = false; for (int i = 0; i < getChildCount(); i++) setAttached(getChildAt(i), false); }
-  @Override public void performDestroy () { clear(); message = null; }
+  public void detach () {
+    finishDisclosure();
+    attached = false;
+    for (int i = 0; i < getChildCount(); i++) {
+      setAttached(getChildAt(i), false);
+    }
+  }
+  @Override public void performDestroy () {
+    finishDisclosure();
+    clear();
+    message = null;
+  }
 }
