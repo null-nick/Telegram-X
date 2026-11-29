@@ -797,7 +797,7 @@ public class PageBlockRichText extends PageBlock implements Destroyable {
 
   public static TextStyleProvider getPreformattedProvider () {
     if (paragraphMonoProvider == null) {
-      paragraphMonoProvider = new TextStyleProvider(Fonts.newRobotoStorage());
+      paragraphMonoProvider = new TextStyleProvider(Fonts.newRobotoStorage().getMonospaceStorage());
       paragraphMonoProvider.setTextSize(TEXT_SIZE_PREFORMATTED);
     }
     return paragraphMonoProvider;
