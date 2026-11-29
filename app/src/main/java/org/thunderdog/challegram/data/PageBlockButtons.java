@@ -1,10 +1,26 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * This file is a part of Telegram X
+ * Copyright © 2014 (tgx-android@pm.me)
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * File created on 23/11/2026
+ */
+
 package org.thunderdog.challegram.data;
 
 import android.graphics.Canvas;
 import android.view.MotionEvent;
 import android.view.View;
+
 import org.drinkless.tdlib.TdApi;
+
 import org.thunderdog.challegram.loader.ComplexReceiver;
 import org.thunderdog.challegram.loader.Receiver;
 import org.thunderdog.challegram.navigation.ViewController;
@@ -15,8 +31,10 @@ import org.thunderdog.challegram.util.DrawableProvider;
 import org.thunderdog.challegram.util.text.TextColorSets;
 import org.thunderdog.challegram.util.text.TextWrapper;
 
+import me.vkryl.core.lambda.Destroyable;
+
 /** Inline buttons use the same rich-text interaction path as buttons inside a paragraph. */
-public final class PageBlockButtons extends PageBlock {
+public final class PageBlockButtons extends PageBlock implements Destroyable {
   private final TextWrapper[] labels;
   private final int[] widths, positions;
   private final TdApi.PageBlockHorizontalAlignment alignment;
@@ -30,12 +48,28 @@ public final class PageBlockButtons extends PageBlock {
     labels = new TextWrapper[block.buttons.length];
     widths = new int[labels.length]; positions = new int[labels.length]; alignment = block.align;
     for (int i = 0; i < labels.length; i++) {
-      labels[i] = TextWrapper.parseRichText(context, null, new TdApi.RichTextButton(block.buttons[i]), Paints.robotoStyleProvider(15f), TextColorSets.InstantView.NORMAL, null, null);
+      labels[i] = TextWrapper.parseRichText(
+        context,
+        null,
+        new TdApi.RichTextButton(buttons[i]),
+        Paints.robotoStyleProvider(15f),
+        TextColorSets.InstantView.NORMAL,
+        null,
+        (wrapper, text, media) -> currentViews.invalidateContent(this)
+      );
       labels[i].setViewProvider(currentViews);
     }
   }
 
   @Override public int getRelatedViewType () { return ListItem.TYPE_PAGE_BLOCK; }
+
+  @Override
+  public void performDestroy () {
+    for (TextWrapper label : labels) {
+      label.performDestroy();
+    }
+  }
+
   @Override protected int computeHeight (View view, int width) {
     int available = Math.max(1, width - Screen.dp(32f));
     int columnWidth = Math.max(1, available / Math.max(1, labels.length)), total = 0;

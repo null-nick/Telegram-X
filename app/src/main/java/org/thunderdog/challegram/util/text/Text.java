@@ -34,11 +34,11 @@ import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.widget.Toast;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.ColorInt;
 import androidx.annotation.FloatRange;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.annotation.UiThread;
 import androidx.collection.LongSparseArray;
 import androidx.collection.SparseArrayCompat;
 
@@ -965,8 +965,15 @@ public class Text implements Runnable, Emoji.CountLimiter, CounterTextPart, List
     return null;
   }
 
-  @UiThread
+  @AnyThread
   public void notifyMediaChanged (@Nullable TextMedia media) {
+    if (!UI.inUiThread()) {
+      UI.post(() -> notifyMediaChanged(media));
+      return;
+    }
+    if (isDestroyed()) {
+      return;
+    }
     if (textMediaListener != null) {
       textMediaListener.onInvalidateTextMedia(this, media);
     }
