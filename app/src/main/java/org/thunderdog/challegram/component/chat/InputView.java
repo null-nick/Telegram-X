@@ -56,10 +56,12 @@ import androidx.annotation.IdRes;
 import androidx.annotation.IntDef;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.annotation.StringRes;
 import androidx.core.view.inputmethod.InputConnectionCompat;
 
 import org.drinkless.tdlib.TdApi;
+
 import org.thunderdog.challegram.BaseActivity;
 import org.thunderdog.challegram.BuildConfig;
 import org.thunderdog.challegram.Log;
@@ -67,6 +69,7 @@ import org.thunderdog.challegram.R;
 import org.thunderdog.challegram.U;
 import org.thunderdog.challegram.component.sticker.TGStickerObj;
 import org.thunderdog.challegram.config.Config;
+import org.thunderdog.challegram.config.Device;
 import org.thunderdog.challegram.core.Background;
 import org.thunderdog.challegram.core.Lang;
 import org.thunderdog.challegram.data.ComplexMediaHolder;
@@ -139,6 +142,7 @@ import me.vkryl.android.util.SingleViewProvider;
 import me.vkryl.core.BitwiseUtils;
 import me.vkryl.core.StringUtils;
 import me.vkryl.core.lambda.Destroyable;
+
 import tgx.td.ChatId;
 import tgx.td.Td;
 
@@ -225,6 +229,9 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
     setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     Views.clearCursorDrawable(this);
     setMaxCodePointCount(0);
+    if (Build.VERSION.SDK_INT == Build.VERSION_CODES.CINNAMON_BUN && Device.IS_SAMSUNG) {
+      setEditableFactory(SuggestionEditable.FACTORY);
+    }
     addTextChangedListener(new TextWatcher() {
       @Override
       public void beforeTextChanged (CharSequence s, int start, int count, int after) { }
@@ -1846,6 +1853,30 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
   }
 
   // Android-related workarounds
+
+  @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+  private static final class SuggestionEditable extends SpannableStringBuilder {
+    private static final Editable.Factory FACTORY = new Editable.Factory() {
+      @Override
+      public Editable newEditable (CharSequence source) {
+        return new SuggestionEditable(source);
+      }
+    };
+
+    private SuggestionEditable (CharSequence source) {
+      super(source);
+    }
+
+    @Override
+    public void setSpan (Object span, int start, int end, int flags) {
+      // The delayed spelling popup can reuse a range from before the draft was shortened.
+      if (end > length() && span instanceof android.text.style.SuggestionRangeSpan) {
+        removeSpan(span);
+        return;
+      }
+      super.setSpan(span, start, end, flags);
+    }
+  }
 
   @Override
   public boolean dispatchTouchEvent (MotionEvent event) {
