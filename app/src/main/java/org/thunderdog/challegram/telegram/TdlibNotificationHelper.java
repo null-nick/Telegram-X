@@ -294,7 +294,7 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
 
   public void onNotificationChannelGroupReset (long accountUserId) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      if (tdlib.notifications().resetChannelCache(accountUserId)) {
+      if (context.resetChannelCache(accountUserId)) {
         rebuild();
       }
     }
@@ -364,7 +364,7 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
   @RequiresApi(Build.VERSION_CODES.O)
   public String findCommonChannelId (int category) throws TdlibNotificationChannelGroup.ChannelCreationFailureException {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      TdlibNotificationChannelGroup channelGroup = tdlib.notifications().getChannelCache();
+      TdlibNotificationChannelGroup channelGroup = context.getChannelCache();
       android.app.NotificationChannel channel = null;
       List<TdlibNotification> notifications = lastNotifications(category, true);
       if (notifications != null && !notifications.isEmpty()) {
@@ -542,7 +542,7 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
 
   public boolean needPreview (@NonNull TdlibNotificationGroup group) {
     // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
-    return allowNotificationPreview() && tdlib.notifications().isShowPreviewEnabled(
+    return allowNotificationPreview() && context.isShowPreviewEnabled(
       group.getChatId(),
       group.isMention()
     );
@@ -562,7 +562,7 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
 
   public boolean needContentPreview (@NonNull TdlibNotificationGroup group) {
     // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
-    return allowNotificationPreview() && tdlib.notifications().needContentPreview(
+    return allowNotificationPreview() && context.needContentPreview(
       group.getChatId(),
       group.isMention()
     );
@@ -646,9 +646,8 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
   }
 
   private boolean canNotify (long chatId) {
-    final TdlibNotificationManager notifications = tdlib.notifications();
     return tdlib.chatNotificationsEnabled(chatId) || (tdlib.isMultiChat(chatId) && !(
-      notifications.areMentionsDisabled(chatId) && notifications.arePinnedMessagesDisabled(chatId)
+      context.areMentionsDisabled(chatId) && context.arePinnedMessagesDisabled(chatId)
     ));
   }
 
