@@ -717,7 +717,6 @@ android {
           }
           val extraFolders = findExtraFolders(variant)
           extraFolders.forEach { folderName ->
-            assets.directories += "src/$folderName/assets"
             kotlin.directories += "src/$folderName/kotlin"
             java.directories += "src/$folderName/java"
             res.directories += "src/$folderName/res"
@@ -1074,7 +1073,6 @@ dependencies {
   implementation(libs.jlatexmath.android)
   testImplementation(libs.junit)
   sinceLollipopImplementation(project(":tgcalls"))
-  sinceLollipopImplementation(libs.androidx.webkit)
   implementation(project(":vkryl:core"))
   implementation(project(":vkryl:leveldb"))
   implementation(project(":vkryl:android"))
