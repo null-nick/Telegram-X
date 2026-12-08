@@ -1223,6 +1223,11 @@ public class TD {
     return !StringUtils.isEmpty(languagePackId) && languagePackId.matches("[A-Za-z0-9-]{1,64}");
   }
 
+  public static boolean isUrlRemoteId (String remoteId) {
+    // A URL by FileManager::from_persistent_id of td/telegram/files/FileManager.cpp
+    return !StringUtils.isEmpty(remoteId) && remoteId.indexOf('.') != -1;
+  }
+
   public static boolean isMutedForever (int muteForSeconds) {
     return TimeUnit.SECONDS.toDays(muteForSeconds) / 365 > 0;
   }
@@ -2239,6 +2244,22 @@ public class TD {
     return file != null && file.local != null && file.local.isDownloadingCompleted;
   }
 
+  private static final String KEY_PREFIX_UNIQUE_FILE_ID = "u";
+
+  public static boolean appendFileKey (StringBuilder b, @Nullable TdApi.File file) {
+    String uniqueId = file != null && file.remote != null ? file.remote.uniqueId : null;
+    if (StringUtils.isEmpty(uniqueId)) {
+      b.append(Td.getId(file));
+      return true;
+    }
+    b.append(KEY_PREFIX_UNIQUE_FILE_ID).append(uniqueId);
+    return false;
+  }
+
+  public static boolean isFileKeyOfInstance (String fileKey) {
+    return !fileKey.startsWith(KEY_PREFIX_UNIQUE_FILE_ID);
+  }
+
   public static boolean isFileLoaded (TdApi.DiceStickers stickers) {
     if (stickers != null) {
       switch (stickers.getConstructor()) {
@@ -2648,6 +2669,8 @@ public class TD {
       case "PHONE_NUMBER_INVALID": res = R.string.login_InvalidPhone; break;
       case "PHONE_CODE_INVALID": case "EMAIL_CODE_INVALID": res = R.string.InvalidCode; break;
       case "FRESH_RESET_AUTHORISATION_FORBIDDEN": res = R.string.TerminateSessionFreshError; break;
+      case "PASSKEY_ORIGIN_MISMATCH": res = R.string.error_PASSKEY_ORIGIN_MISMATCH; break;
+      case "PASSKEY_CREDENTIAL_NOT_FOUND": res = R.string.error_PASSKEY_CREDENTIAL_NOT_FOUND; break;
       case "PHONE_NUMBER_OCCUPIED": res = R.string.PhoneNumberInUse; break;
       case "PHONE_NUMBER_BANNED": res = R.string.login_PHONE_NUMBER_BANNED; break;
       case ERROR_USER_PRIVACY: res = R.string.UserPrivacyRestricted; break;
@@ -4741,13 +4764,7 @@ public class TD {
 
     final DownloadManager downloadManager = (DownloadManager) AppContext.get().getSystemService(Context.DOWNLOAD_SERVICE);
     String name = destFile.getName();
-    String mimeType = file.mimeType;
-    if (StringUtils.isEmpty(mimeType)) {
-      String extension = U.getExtension(name);
-      if (!StringUtils.isEmpty(extension)) {
-        mimeType = TGMimeType.mimeTypeForExtension(extension);
-      }
-    }
+    String mimeType = U.resolveFileMimeType(destFile.getPath(), file.mimeType);
     if (StringUtils.isEmpty(name)) {
       if (StringUtils.isEmpty(mimeType)) {
         name = "file";
@@ -4757,7 +4774,8 @@ public class TD {
     }
     if (downloadManager != null) {
       final String nameFinal = name;
-      final String mimeTypeFinal = mimeType;
+      final String mimeTypeFinal =
+        StringUtils.isEmpty(mimeType) ? "application/octet-stream" : mimeType;
       try {
         downloadManager.addCompletedDownload(nameFinal, nameFinal, true, mimeTypeFinal, destFile.getAbsolutePath(), destFile.length(), true);
       } catch (Throwable t) {
@@ -5412,6 +5430,40 @@ public class TD {
   public static CharSequence toCopyText (String text, TdApi.TextEntityType type) {
     final TdApi.TextEntity entity = new TdApi.TextEntity(0, text.length(), type);
     return toCopyText(new TdApi.FormattedText(text, new TdApi.TextEntity[] {entity}));
+  }
+
+  public static CharSequence toExpandableQuoteCopyText (String text) {
+    return toCopyText(toExpandableQuoteWithCode(text, 0));
+  }
+
+  public static TdApi.FormattedText toExpandableQuoteWithCode (String text, int quoteStart) {
+    StringBuilder b = new StringBuilder(text.length());
+    List<TdApi.TextEntity> entities = new ArrayList<>();
+    int start = 0;
+    int codeStart = -1;
+    for (int i = quoteStart; i < text.length(); i++) {
+      char c = text.charAt(i);
+      if (c == '\n') {
+        codeStart = -1;
+      } else if (c == '`') {
+        if (codeStart == -1) {
+          codeStart = i;
+        } else {
+          if (i > codeStart + 1) {
+            b.append(text, start, codeStart);
+            int length = i - codeStart - 1;
+            entities.add(new TdApi.TextEntity(b.length(), length, new TdApi.TextEntityTypeCode()));
+            b.append(text, codeStart + 1, i);
+            start = i + 1;
+          }
+          codeStart = -1;
+        }
+      }
+    }
+    b.append(text, start, text.length());
+    TdApi.TextEntityType quote = new TdApi.TextEntityTypeExpandableBlockQuote();
+    entities.add(0, new TdApi.TextEntity(quoteStart, b.length() - quoteStart, quote));
+    return new TdApi.FormattedText(b.toString(), entities.toArray(new TdApi.TextEntity[0]));
   }
 
   public static CharSequence toCharSequence (TdApi.ChatFolderName name) {

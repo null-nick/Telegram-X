@@ -12,10 +12,12 @@ import org.thunderdog.challegram.voip.Socks5Proxy;
 import org.thunderdog.challegram.voip.VoIP;
 import org.thunderdog.challegram.voip.VoIPInstance;
 
+import java.util.concurrent.Future;
+
 public class TgCallsInterface implements CallInterface{
   private final VoIPInstance voIPInstance;
 
-  public TgCallsInterface (Tdlib tdlib, TdApi.Call call, TdApi.CallStateReady state, ConnectionStateListener stateListener, boolean forceTcp, @Nullable Socks5Proxy callProxy, int lastNetworkType, boolean audioGainControlEnabled, int echoCancellationStrength, boolean isMicDisabled) {
+  public TgCallsInterface (Tdlib tdlib, TdApi.Call call, TdApi.CallStateReady state, ConnectionStateListener stateListener, boolean forceTcp, @Nullable Socks5Proxy callProxy, int lastNetworkType, boolean audioGainControlEnabled, int echoCancellationStrength, boolean isMicDisabled, @Nullable Future<byte[]> opusDnnWeights) {
     voIPInstance = VoIP.instantiateAndConnect(
       tdlib,
       call,
@@ -26,7 +28,8 @@ public class TgCallsInterface implements CallInterface{
       lastNetworkType,
       audioGainControlEnabled,
       echoCancellationStrength,
-      isMicDisabled
+      isMicDisabled,
+      opusDnnWeights
     );
     if (voIPInstance == null) {
       throw new RuntimeException("Failed to instantiate VoIPInstance");

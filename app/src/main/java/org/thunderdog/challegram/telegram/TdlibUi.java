@@ -55,6 +55,7 @@ import org.thunderdog.challegram.U;
 import org.thunderdog.challegram.component.base.SettingView;
 import org.thunderdog.challegram.component.chat.MessagesManager;
 import org.thunderdog.challegram.component.popups.ModernActionedLayout;
+import org.thunderdog.challegram.component.popups.ModernOptions;
 import org.thunderdog.challegram.component.preview.PreviewLayout;
 import org.thunderdog.challegram.component.sticker.StickerSetWrap;
 import org.thunderdog.challegram.config.Config;
@@ -130,6 +131,7 @@ import org.thunderdog.challegram.ui.SettingsFoldersController;
 import org.thunderdog.challegram.ui.SettingsLanguageController;
 import org.thunderdog.challegram.ui.SettingsLogOutController;
 import org.thunderdog.challegram.ui.SettingsNotificationController;
+import org.thunderdog.challegram.ui.SettingsPasskeysController;
 import org.thunderdog.challegram.ui.SettingsPhoneController;
 import org.thunderdog.challegram.ui.SettingsPrivacyController;
 import org.thunderdog.challegram.ui.SettingsPrivacyKeyController;
@@ -145,7 +147,9 @@ import org.thunderdog.challegram.unsorted.Passcode;
 import org.thunderdog.challegram.unsorted.Settings;
 import org.thunderdog.challegram.util.CustomTypefaceSpan;
 import org.thunderdog.challegram.util.HapticMenuHelper;
+import org.thunderdog.challegram.util.LocalNetwork;
 import org.thunderdog.challegram.util.OptionDelegate;
+import org.thunderdog.challegram.util.Permissions;
 import org.thunderdog.challegram.util.StringList;
 import org.thunderdog.challegram.util.text.Text;
 import org.thunderdog.challegram.voip.VoIPLogs;
@@ -169,6 +173,7 @@ import java.util.Calendar;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -192,6 +197,7 @@ import me.vkryl.core.lambda.RunnableData;
 import me.vkryl.core.lambda.RunnableLong;
 import me.vkryl.core.unit.ByteUnit;
 import me.vkryl.core.util.ConditionalExecutor;
+import tgx.flavor.Passkeys;
 import tgx.td.ChatId;
 import tgx.td.ChatPosition;
 import tgx.td.MessageId;
@@ -199,6 +205,11 @@ import tgx.td.Td;
 import tgx.td.TdConstants;
 import tgx.td.TdExt;
 import tgx.td.data.MessageWithProperties;
+import tgx.flavor.Flavor;
+import tgx.webproxy.WebProxyCarriers;
+import tgx.webproxy.WebProxyRisk;
+import tgx.webproxy.WebProxyRisks;
+import tgx.webproxy.WebViewCapabilities;
 
 public class TdlibUi extends Handler {
   private final Tdlib tdlib;
@@ -792,7 +803,10 @@ public class TdlibUi extends Handler {
       @Override
       public void act () {
         if (chat[0] != null) {
-          openChat(context, chat[0], null);
+          openChat(
+            context.isSameTdlib(tdlib) ? context : new TdlibContext(context.context(), tdlib),
+            chat[0], null
+          );
         } else if (error[0] != null) {
           UI.showError(error[0]);
         }
@@ -1567,6 +1581,17 @@ public class TdlibUi extends Handler {
   public void shareText (TdlibDelegate context, String text) {
     ShareController c = new ShareController(context.context(), context.tdlib());
     c.setArguments(new ShareController.Args(text).setExport(text));
+    c.show();
+  }
+
+  public void shareQuote (TdlibDelegate context, String text) {
+    shareQuote(context, text, 0);
+  }
+
+  public void shareQuote (TdlibDelegate context, String text, int quoteStart) {
+    TdApi.FormattedText quote = TD.toExpandableQuoteWithCode(text, quoteStart);
+    ShareController c = new ShareController(context.context(), context.tdlib());
+    c.setArguments(new ShareController.Args(quote).setExport(TD.toCopyText(quote)));
     c.show();
   }
 
@@ -3233,7 +3258,9 @@ public class TdlibUi extends Handler {
     }
     ViewController<?> c = context.context().navigation().getCurrentStackItem();
     if (c != null) {
-      ModernActionedLayout.showJoinDialog(c, inviteLinkInfo, () -> joinChatByInviteLink(context, inviteLink, inviteLinkInfo, openParameters));
+      ModernActionedLayout.showJoinDialog(c, tdlib, inviteLinkInfo, () ->
+        joinChatByInviteLink(context, inviteLink, inviteLinkInfo, openParameters)
+      );
     }
     return;
   }
@@ -3502,12 +3529,9 @@ public class TdlibUi extends Handler {
         case TdApi.LoginUrlInfoOpen.CONSTRUCTOR: {
           TdApi.LoginUrlInfoOpen open = (TdApi.LoginUrlInfoOpen) loginUrlInfo;
           if (options != null) {
-            if (open.skipConfirmation) {
-              options.disableOpenPrompt();
-            }
             options.displayUrl(originalUrl);
           }
-          openUrlImpl(context, open.url, options, after);
+          openUrlImpl(context, open.url, options, open.skipConfirmation, after);
           break;
         }
         case TdApi.LoginUrlInfoRequestConfirmation.CONSTRUCTOR: {
@@ -3595,14 +3619,27 @@ public class TdlibUi extends Handler {
   }
 
   private void openUrlImpl (final TdlibDelegate context, final String url, @Nullable UrlOpenParameters options, @Nullable RunnableBool after) {
+    openUrlImpl(context, url, options, false, after);
+  }
+
+  private void openUrlImpl (
+    final TdlibDelegate context,
+    final String url,
+    @Nullable UrlOpenParameters options,
+    boolean skipOpenPrompt,
+    @Nullable RunnableBool after
+  ) {
     if (!UI.inUiThread()) {
-      tdlib.ui().post(() -> openUrlImpl(context, url, options, after));
+      tdlib.ui().post(() -> openUrlImpl(context, url, options, skipOpenPrompt, after));
       return;
     }
 
     Uri uri = Strings.wrapHttps(url);
 
-    if (options != null && options.requireOpenPrompt && (uri == null || !tdlib.isTrustedHost(url, true))) {
+    if (
+      options != null && options.requireOpenPrompt && !skipOpenPrompt &&
+      (uri == null || StringUtils.isEmpty(uri.getHost()) || !tdlib.isTrustedHost(url, true))
+    ) {
       ViewController<?> c = context instanceof ViewController<?> ? (ViewController<?>) context : context.context().navigation().getCurrentStackItem();
       if (c != null && !c.isDestroyed()) {
         AlertDialog.Builder b = new AlertDialog.Builder(context.context(), Theme.dialogTheme());
@@ -3636,7 +3673,8 @@ public class TdlibUi extends Handler {
       return;
     }
 
-    final boolean isFromSecretChat = options != null && options.sourceMessage != null && ChatId.isSecret(options.sourceMessage.getChatId());
+    final boolean isFromSecretChat = options != null && options.messageId != null &&
+      ChatId.isSecret(options.messageId.getChatId());
 
     final int instantViewMode;
     final int embedViewMode;
@@ -3729,7 +3767,15 @@ public class TdlibUi extends Handler {
             } catch (Throwable t) {
               Log.e("Unable to open instantView, url:%s", t, url);
               UI.showToast(R.string.InstantViewUnsupported, Toast.LENGTH_SHORT);
-              UI.openUrl(externalUrl);
+              if (
+                options != null && !externalUrl.equals(url) &&
+                !externalUrl.equals(options.originalUrl)
+              ) {
+                UrlOpenParameters fallback = new UrlOpenParameters(options).disableInstantView();
+                openUrl(context, externalUrl, fallback, after);
+              } else {
+                UI.openUrl(externalUrl);
+              }
             }
           }
         });
@@ -4194,6 +4240,9 @@ public class TdlibUi extends Handler {
         TdApi.Proxy proxy = ((TdApi.InternalLinkTypeProxy) linkType).proxy;
         if (isSupportedProxy(proxy)) {
           openProxyAlert(context, proxy);
+        } else if (proxy != null && proxy.type.getConstructor() == TdApi.ProxyTypeWeb.CONSTRUCTOR) {
+          String text = Lang.getString(R.string.WebProxyUnsupported);
+          showLinkTooltip(tdlib, R.drawable.baseline_warning_24, text, openParameters);
         } else {
           showLinkTooltip(tdlib, R.drawable.baseline_warning_24, Lang.getString(R.string.ProxyLinkUnsupported), openParameters);
         }
@@ -4563,7 +4612,21 @@ public class TdlibUi extends Handler {
                 }
 
                 case "passkey":
-                case "passkey/create":
+                case "passkey/create": {
+                  if (SettingsPasskeysController.isAvailable(context.tdlib())) {
+                    boolean addPasskey = privacyAndSecurity.subsection.equals("passkey/create");
+                    SettingsPasskeysController c =
+                      new SettingsPasskeysController(context.context(), context.tdlib());
+                    c.setArguments(new SettingsPasskeysController.Args(addPasskey, null, null));
+                    result = c;
+                  } else if (!Passkeys.isSupported()) {
+                    String text = Lang.getString(R.string.PasskeysUnsupported);
+                    showLinkTooltip(tdlib, R.drawable.baseline_warning_24, text, openParameters);
+                  } else {
+                    unsupported.run();
+                  }
+                  break;
+                }
 
                 case "messages":
                 case "messages/set-price":
@@ -4751,7 +4814,8 @@ public class TdlibUi extends Handler {
             }
           } else {
             post(() -> {
-              ModernActionedLayout.showGiftCode(context.context().navigation().getCurrentStackItem(), code, null, info);
+              ViewController<?> current = context.context().navigation().getCurrentStackItem();
+              ModernActionedLayout.showGiftCode(current, tdlib, code, null, info);
               if (after != null) {
                 after.runWithBool(true);
               }
@@ -4883,7 +4947,7 @@ public class TdlibUi extends Handler {
   }
 
   public void editLoginEmail (ViewController<?> context) {
-    context.tdlib().send(new TdApi.GetPasswordState(), (passwordState, error) -> {
+    tdlib.send(new TdApi.GetPasswordState(), (passwordState, error) -> {
       if (passwordState != null) {
         context.runOnUiThreadOptional(() -> {
           editLoginEmail(context, passwordState);
@@ -4894,7 +4958,7 @@ public class TdlibUi extends Handler {
 
   public void editLoginEmail (ViewController<?> context, @NonNull TdApi.PasswordState passwordState) {
     Runnable act = () -> {
-      PasswordController controller = new PasswordController(context.context(), context.tdlib());
+      PasswordController controller = new PasswordController(context.context(), tdlib);
       controller.setArguments(new PasswordController.Args(PasswordController.MODE_LOGIN_EMAIL_CHANGE, passwordState));
       context.navigateTo(controller);
     };
@@ -4968,8 +5032,11 @@ public class TdlibUi extends Handler {
   }
 
   private static boolean isSupportedProxy (@Nullable TdApi.Proxy proxy) {
-    // Web proxies need a relay page in a hidden web view, which the app doesn't have
-    return proxy != null && proxy.type.getConstructor() != TdApi.ProxyTypeWeb.CONSTRUCTOR;
+    if (proxy == null) {
+      return false;
+    }
+    return proxy.type.getConstructor() != TdApi.ProxyTypeWeb.CONSTRUCTOR ||
+      WebProxyCarriers.isSupported();
   }
 
   public void openProxyAlert (TdlibDelegate context, @Nullable TdApi.Proxy proxy) {
@@ -4980,7 +5047,20 @@ public class TdlibUi extends Handler {
       // unsupported proxy
       return;
     }
-    String proxyDescription = newProxyDescription(proxy.server, Integer.toString(proxy.port)).toString();
+    final String proxyDescription;
+    if (proxy.type.getConstructor() == TdApi.ProxyTypeWeb.CONSTRUCTOR) {
+      StringBuilder desc = new StringBuilder("<b>");
+      desc.append(Lang.getString(R.string.UseProxyDomain));
+      desc.append(":</b> ");
+      desc.append(TextUtils.htmlEncode(proxy.server));
+      String path = ((TdApi.ProxyTypeWeb) proxy.type).path;
+      if (!StringUtils.isEmpty(path)) {
+        addProxyField(desc, Lang.getString(R.string.ProxyPath), TextUtils.htmlEncode(path));
+      }
+      proxyDescription = desc.toString();
+    } else {
+      proxyDescription = newProxyDescription(proxy.server, Integer.toString(proxy.port)).toString();
+    }
 
     final SpannableStringBuilder msg = Strings.buildHtml(proxyDescription);
     msg.insert(0, "\n\n");
@@ -4993,20 +5073,39 @@ public class TdlibUi extends Handler {
       msg.append("\n\n");
       msg.append(Lang.getString(R.string.EnableProxyAlertHintMtproto));
     }
-    IntList ids = new IntList(3);
-    StringList strings = new StringList(3);
-    IntList icons = new IntList(3);
-    IntList colors = new IntList(3);
+    final WebProxyWarning warning;
+    if (proxy.type.getConstructor() == TdApi.ProxyTypeWeb.CONSTRUCTOR) {
+      warning = newWebProxyWarning(context.context());
+    } else {
+      warning = null;
+    }
+    if (warning != null) {
+      msg.append("\n\n");
+      msg.append(warning.text);
+    }
+    IntList ids = new IntList(4);
+    StringList strings = new StringList(4);
+    IntList icons = new IntList(4);
+    IntList colors = new IntList(4);
 
-    ids.append(R.id.btn_addProxy);
-    strings.append(R.string.ProxyEnable);
-    icons.append(R.drawable.baseline_security_24);
-    colors.append(ViewController.OptionColor.BLUE);
+    if (warning == null || !warning.needsUpdate) {
+      ids.append(R.id.btn_addProxy);
+      strings.append(R.string.ProxyEnable);
+      icons.append(R.drawable.baseline_security_24);
+      colors.append(ViewController.OptionColor.BLUE);
+    }
 
     ids.append(R.id.btn_save);
     strings.append(R.string.ProxySaveForLater);
     icons.append(R.drawable.baseline_playlist_add_24);
     colors.append(ViewController.OptionColor.NORMAL);
+
+    if (warning != null && warning.updatePackageName != null) {
+      ids.append(R.id.btn_updateWebView);
+      strings.append(Lang.getString(R.string.WebProxyUpdate, warning.webViewName));
+      icons.append(R.drawable.baseline_system_update_24);
+      colors.append(ViewController.OptionColor.NORMAL);
+    }
 
     ids.append(R.id.btn_cancel);
     strings.append(R.string.Cancel);
@@ -5016,11 +5115,109 @@ public class TdlibUi extends Handler {
     c.showOptions(msg, ids.get(), strings.get(), colors.get(), icons.get(), (itemView, id) -> {
       if (id == R.id.btn_addProxy) {
         Settings.instance().addOrUpdateProxy(proxy, null, true);
+        requestLocalNetworkAccess(c);
       } else if (id == R.id.btn_save) {
         Settings.instance().addOrUpdateProxy(proxy, null, false);
+      } else if (id == R.id.btn_updateWebView) {
+        Intents.openGooglePlay(warning.updatePackageName);
       }
       return true;
     });
+  }
+
+  public static class WebProxyWarning {
+    public final CharSequence text;
+    public final String webViewName;
+    public final @Nullable String updatePackageName;
+    public final boolean hasRisks, needsUpdate;
+
+    private WebProxyWarning (
+      CharSequence text,
+      String webViewName,
+      @Nullable String updatePackageName,
+      boolean hasRisks,
+      boolean needsUpdate
+    ) {
+      this.text = text;
+      this.webViewName = webViewName;
+      this.updatePackageName = updatePackageName;
+      this.hasRisks = hasRisks;
+      this.needsUpdate = needsUpdate;
+    }
+  }
+
+  public static WebProxyWarning newWebProxyWarning (Context context) {
+    return newWebProxyWarning(context, Flavor.webViewCapabilities(context));
+  }
+
+  public static WebProxyWarning newWebProxyWarning (
+    Context context,
+    WebViewCapabilities capabilities
+  ) {
+    List<WebProxyRisk> risks = WebProxyRisks.of(context, capabilities);
+    String webViewName = capabilities.getName();
+    if (StringUtils.isEmpty(webViewName)) {
+      webViewName = Lang.getString(R.string.WebProxyWebView);
+    }
+    boolean isProtected = risks.isEmpty();
+    Map<String, List<WebProxyRisk>> groups = new LinkedHashMap<>();
+    for (WebProxyRisk risk : risks) {
+      String remedy = risk.isRemovedByUpdate() ? "update" : risk.getAbsentFromAndroid();
+      List<WebProxyRisk> group = groups.get(remedy);
+      if (group == null) {
+        group = new ArrayList<>();
+        groups.put(remedy, group);
+      }
+      group.add(risk);
+    }
+    StringBuilder text = new StringBuilder();
+    if (isProtected) {
+      text.append(Lang.getString(R.string.WebProxyProtected, webViewName));
+    } else {
+      text.append(Lang.getString(R.string.WebProxyRisks));
+    }
+    boolean canUpdate = false;
+    for (List<WebProxyRisk> group : groups.values()) {
+      text.append('\n');
+      for (WebProxyRisk risk : group) {
+        text.append("\n• ").append(Lang.getString(getWebProxyRiskRes(risk.getKind())));
+      }
+      WebProxyRisk first = group.get(0);
+      boolean isSingle = group.size() == 1;
+      text.append('\n');
+      if (first.isRemovedByUpdate()) {
+        int res = isSingle ?
+          R.string.WebProxyRiskRemovedByUpdate :
+          R.string.WebProxyRisksRemovedByUpdate;
+        text.append(Lang.getString(res, webViewName));
+        canUpdate = true;
+      } else {
+        int res = isSingle ?
+          R.string.WebProxyRiskAbsentFromAndroid :
+          R.string.WebProxyRisksAbsentFromAndroid;
+        text.append(Lang.getString(res, first.getAbsentFromAndroid()));
+      }
+    }
+    boolean needsUpdate = canUpdate && Config.WEB_PROXY_NEEDS_WEBVIEW_UPDATE;
+    if (needsUpdate) {
+      text.append("\n\n").append(Lang.getString(R.string.WebProxyNeedsUpdate, webViewName));
+    }
+    String packageName = canUpdate ? capabilities.getPackageName() : null;
+    return new WebProxyWarning(text, webViewName, packageName, !risks.isEmpty(), needsUpdate);
+  }
+
+  private static @StringRes int getWebProxyRiskRes (WebProxyRisk.Kind kind) {
+    switch (kind) {
+      case RENDERER_IN_APP:
+        return R.string.WebProxyRiskRendererInApp;
+      case SHARED_PROFILE:
+        return R.string.WebProxyRiskSharedProfile;
+      case LATE_HARDENING:
+        return R.string.WebProxyRiskLateHardening;
+      case BRIDGE_IN_FRAMES:
+        return R.string.WebProxyRiskBridgeInFrames;
+    }
+    throw new IllegalArgumentException(kind.name());
   }
 
   // Delete account on server
@@ -5169,6 +5366,72 @@ public class TdlibUi extends Handler {
     }
   }
 
+  public void requestLocalNetworkAccess (ViewController<?> context) {
+    requestLocalNetworkAccess(context, false);
+  }
+
+  public void requestLocalNetworkAccess (ViewController<?> context, boolean onlyIfNeverRequested) {
+    Settings settings = Settings.instance();
+    if (LocalNetwork.isAccessGranted()) {
+      settings.setProxySetting(Settings.PROXY_FLAG_LOCAL_NETWORK_DENIED, false);
+      return;
+    }
+    if (context.isDestroyed()) {
+      return;
+    }
+    if (onlyIfNeverRequested && (
+      settings.checkProxySetting(Settings.PROXY_FLAG_LOCAL_NETWORK_REQUESTED) ||
+      context.context().permissions().isAccessLocalNetworkRevokedByPolicy()
+    )) {
+      return;
+    }
+    Settings.Proxy proxy = settings.getProxyConfig(settings.getEffectiveProxyId());
+    if (proxy == null || proxy.proxy == null || !LocalNetwork.isBlocked(proxy.proxy.server)) {
+      return;
+    }
+    if (context.isFocused()) {
+      showLocalNetworkAlert(context, proxy.proxy.server);
+    } else {
+      context.addOneShotFocusListener(() ->
+        requestLocalNetworkAccess(context, onlyIfNeverRequested)
+      );
+    }
+  }
+
+  public void showLocalNetworkAlert (ViewController<?> context, String server) {
+    Settings settings = Settings.instance();
+    Permissions permissions = context.context().permissions();
+    boolean canRequest = !permissions.isAccessLocalNetworkRevokedByPolicy() && (
+      !settings.checkProxySetting(Settings.PROXY_FLAG_LOCAL_NETWORK_DENIED) ||
+      permissions.shouldShowAccessLocalNetworkRationale()
+    );
+    ModernOptions.showLocalNetworkAlert(context, server, canRequest, () -> {
+      if (canRequest) {
+        boolean hadRationale = permissions.shouldShowAccessLocalNetworkRationale();
+        boolean wasAsked =
+          settings.checkProxySetting(Settings.PROXY_FLAG_LOCAL_NETWORK_REQUESTED) || hadRationale;
+        settings.setProxySetting(Settings.PROXY_FLAG_LOCAL_NETWORK_REQUESTED, true);
+        permissions.requestAccessLocalNetwork(granted -> {
+          if (granted) {
+            settings.setProxySetting(Settings.PROXY_FLAG_LOCAL_NETWORK_DENIED, false);
+            tdlib.context().checkLocalNetworkAccess();
+            return;
+          }
+          boolean hasRationale = permissions.shouldShowAccessLocalNetworkRationale();
+          if (wasAsked && !hasRationale) {
+            settings.setProxySetting(Settings.PROXY_FLAG_LOCAL_NETWORK_DENIED, true);
+          }
+          // «Don't allow» sets the rationale once and clears it the second time; Back keeps it
+          if (hadRationale != hasRationale) {
+            context.runOnUiThreadOptional(() -> requestLocalNetworkAccess(context, false));
+          }
+        });
+      } else {
+        Intents.openPermissionSettings();
+      }
+    });
+  }
+
   /**
    * Asks which type of proxy should be added,
    * then opens appropriate screen
@@ -5188,22 +5451,32 @@ public class TdlibUi extends Handler {
     boolean needInstallTor = needTor && !U.isAppInstalled(U.PACKAGE_TOR);*/
 
     boolean showShowQr = tdlib.allowQrLoginCamera();
+    boolean showWeb = WebProxyCarriers.isSupported();
 
-    IntList ids = new IntList(showShowQr ? 4 : 3);
-    StringList strings = new StringList(showShowQr ? 4 : 3);
+    IntList ids = new IntList(5);
+    StringList strings = new StringList(5);
 
     ids.append(R.id.btn_proxyTelegram);
     ids.append(R.id.btn_proxySocks5);
     ids.append(R.id.btn_proxyHttp);
+    if (showWeb) {
+      ids.append(R.id.btn_proxyWeb);
+    }
 
     if (needProxyHint) {
       strings.append(R.string.AddMtprotoProxy);
       strings.append(R.string.AddSocks5Proxy);
       strings.append(R.string.AddHttpProxy);
+      if (showWeb) {
+        strings.append(R.string.AddWebProxy);
+      }
     } else {
       strings.append(R.string.MtprotoProxy);
       strings.append(R.string.Socks5Proxy);
       strings.append(R.string.HttpProxy);
+      if (showWeb) {
+        strings.append(R.string.WebProxy);
+      }
     }
 
     if (showShowQr) {
@@ -5223,6 +5496,10 @@ public class TdlibUi extends Handler {
       } else if (id == R.id.btn_proxyHttp) {
         EditProxyController e = new EditProxyController(context.context(), context.tdlib());
         e.setArguments(new EditProxyController.Args(EditProxyController.MODE_HTTP));
+        c.navigateTo(e);
+      } else if (id == R.id.btn_proxyWeb) {
+        EditProxyController e = new EditProxyController(context.context(), context.tdlib());
+        e.setArguments(new EditProxyController.Args(EditProxyController.MODE_WEB));
         c.navigateTo(e);
       } else if (id == R.id.btn_proxyQr) {
         postDelayed(() -> c.openInAppCamera(new ViewController.CameraOpenOptions().ignoreAnchor(true).noTrace(true).allowSystem(false).optionalMicrophone(true).qrModeSubtitle(R.string.ScanQRFullSubtitleProxy).mode(CameraController.MODE_QR).qrCodeListener((qrCode) -> {

@@ -238,6 +238,15 @@ public class Config {
 
   public static final boolean ALLOW_DEBUG_DC = true;//BuildConfig.DEBUG || BuildConfig.EXPERIMENTAL;
 
+  // Whether a web proxy waits for an update of WebView that removes its risks, or only warns
+  public static final boolean WEB_PROXY_NEEDS_WEBVIEW_UPDATE = false;
+
+  // Loaded profiles of carriers, about 1.2 MB each; beyond them an account reuses its own
+  public static final int WEB_PROXY_MAX_PROFILES = 32;
+
+  // Pushes processed without network on every connection, or only through a web proxy
+  public static final boolean PROCESS_PUSHES_WITHOUT_NETWORK_ALWAYS = false;
+
   public static final boolean DEBUG_DISABLE_DOWNLOAD = false; // BuildConfig.DEBUG;
   public static final boolean DEBUG_DISABLE_IMAGES = false; // BuildConfig.DEBUG;
 
@@ -311,7 +320,8 @@ public class Config {
   public static final boolean EDGE_TO_EDGE_AVAILABLE = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
   public static final boolean EDGE_TO_EDGE_CUSTOMIZABLE = EDGE_TO_EDGE_AVAILABLE && (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM || BuildConfig.TARGET_SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM);
 
-  public static final boolean PREFER_RENDER_EXTENSIONS = true;
+  public static final boolean PREFER_AUDIO_EXTENSIONS = true;
+  public static final boolean PREFER_VIDEO_EXTENSIONS = false;
 
   public static final boolean NEED_ONLINE = true; // !BuildConfig.DEBUG;
 

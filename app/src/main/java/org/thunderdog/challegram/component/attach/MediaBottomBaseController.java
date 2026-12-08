@@ -141,6 +141,10 @@ public abstract class MediaBottomBaseController<T> extends ViewController<T> {
     return false;
   }
 
+  protected boolean opensExpanded () {
+    return false;
+  }
+
   // Metrics
 
   private int contentHeight, startHeight, currentHeight;
@@ -158,7 +162,10 @@ public abstract class MediaBottomBaseController<T> extends ViewController<T> {
   }
 
   private void resetStartHeights (boolean initial) {
-    startHeight = Math.min(contentHeight + getBarHeightIfAvailable() + HeaderView.getSize(false), Math.min(getMaxStartHeight(), getMaxHeight()));
+    startHeight = opensExpanded() ? getMaxHeight() : Math.min(
+      contentHeight + getBarHeightIfAvailable() + HeaderView.getSize(false),
+      Math.min(getMaxStartHeight(), getMaxHeight())
+    );
     setCurrentHeight(getRecyclerScrollY() > 0 || lastIsExpanded ? getMaxHeight() : startHeight, !initial);
   }
 
@@ -341,7 +348,8 @@ public abstract class MediaBottomBaseController<T> extends ViewController<T> {
       return 0;
     }
     int firstPosition = ((LinearLayoutManager) manager).findFirstVisibleItemPosition();
-    if (firstPosition == RecyclerView.NO_POSITION) {
+    // Views keep the positions of the items before a change of the adapter until its next layout
+    if (firstPosition == RecyclerView.NO_POSITION || firstPosition >= adapter.getItemCount()) {
       return 0;
     }
     int scrollTop = ((MeasuredAdapterDelegate) adapter).measureScrollTop(firstPosition);
@@ -508,15 +516,24 @@ public abstract class MediaBottomBaseController<T> extends ViewController<T> {
       }
 
       updateRecyclerTop();
-      mediaLayout.setContentVisible(currentHeight < maxHeight);
+      // The reveal of a sheet that opens at its full height sets them itself
+      final boolean isRevealing = opensExpanded() && !mediaLayout.isRevealed();
+      if (!isRevealing) {
+        mediaLayout.setContentVisible(currentHeight < maxHeight);
+      }
 
       if (updateMediaLayout) {
         if (currentHeight == startHeight) {
           mediaLayout.setBottomBarFactor(1f);
-          mediaLayout.setHeaderFactor(0f);
+          if (!isRevealing) {
+            mediaLayout.setHeaderFactor(opensExpanded() ? 1f : 0f);
+          }
         } else if (currentHeight < startHeight) {
-          mediaLayout.setBottomBarFactor((float) currentHeight / (float) startHeight);
-          mediaLayout.setHeaderFactor(0f);
+          final float factor = (float) currentHeight / (float) startHeight;
+          mediaLayout.setBottomBarFactor(factor);
+          if (!isRevealing) {
+            mediaLayout.setHeaderFactor(opensExpanded() ? factor : 0f);
+          }
         } else {
           float barFactor = (float) (getMaxHeight() - currentHeight) / (float) (maxHeight - startHeight);
           mediaLayout.setBottomBarFactor(barFactor);
@@ -571,7 +588,7 @@ public abstract class MediaBottomBaseController<T> extends ViewController<T> {
   // Height expanding
 
   public boolean isAnimating () {
-    return animatingHeight || useBottomBarChange;
+    return animatingHeight || useBottomBarChange || (opensExpanded() && !mediaLayout.isRevealed());
   }
 
   public boolean isInsideRecyclerView (float x, float y) {

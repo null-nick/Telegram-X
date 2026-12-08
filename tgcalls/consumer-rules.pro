@@ -14,11 +14,22 @@
 
 -keep class org.webrtc.** { *; }
 -keepclassmembers class org.webrtc.** { *; }
--keep class org.jni_zero.** { *; }
--keepclassmembers class org.jni_zero.** { *; }
+# jni_zero
+-keepclasseswithmembers,includedescriptorclasses,allowaccessmodification class ** {
+  @org.jni_zero.AccessedByNative <fields>;
+}
+-keepclasseswithmembers,includedescriptorclasses,allowaccessmodification class ** {
+  @org.jni_zero.CalledByNative <methods>;
+}
+-keepclasseswithmembers,includedescriptorclasses,allowaccessmodification class ** {
+  @org.jni_zero.CalledByNativeUnchecked <methods>;
+}
+-keepclasseswithmembernames,includedescriptorclasses,allowaccessmodification class org.jni_zero.GEN_JNI {
+  native <methods>;
+}
 
+# NTgCalls
 -keep class io.github.pytgcalls.** { *; }
 -keepclassmembers class io.github.pytgcalls.** { *; }
-
 -dontwarn org.jni_zero.JniZeroJni
 -keep class org.jni_zero.JniZeroJni { *; }

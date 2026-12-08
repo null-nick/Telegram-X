@@ -47,6 +47,7 @@ import org.thunderdog.challegram.core.WatchDogContext;
 import org.thunderdog.challegram.data.TD;
 import org.thunderdog.challegram.player.AudioController;
 import org.thunderdog.challegram.player.TGPlayerController;
+import org.thunderdog.challegram.sync.SyncHelper;
 import org.thunderdog.challegram.tool.UI;
 import org.thunderdog.challegram.unsorted.AppContext;
 import org.thunderdog.challegram.unsorted.Settings;
@@ -162,10 +163,17 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     void onPerformTask (Tdlib tdlib, Runnable onDone);
   }
 
-  private static void performSyncTask (Context context, int accountId, String tag, @NonNull NotificationTask task, @Nullable Filter<TdlibAccount> filter) {
+  private static void performSyncTask (
+    Context context,
+    int accountId,
+    String tag,
+    @Tdlib.StartReason int reason,
+    @NonNull NotificationTask task,
+    @Nullable Filter<TdlibAccount> filter
+  ) {
     long startTimeMs = SystemClock.uptimeMillis();
     AppContext.init(context);
-    TdlibManager manager = TdlibManager.instanceForAccountId(accountId);
+    TdlibManager manager = TdlibManager.instanceForAccountId(accountId, reason);
     manager.runWithLatch(latch -> {
       Runnable after = () -> {
         if (latch != null)
@@ -173,7 +181,7 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
         Log.i(Log.TAG_ACCOUNTS, "[TASK] END %dms, accountId:%d, isBackground:%b, tag:%s", SystemClock.uptimeMillis() - startTimeMs, accountId, latch != null, tag);
       };
       manager.performTask(accountId, (account, onDone) -> {
-        account.tdlib().incrementNotificationReferenceCount();
+        account.tdlib(reason).incrementNotificationReferenceCount();
         account.tdlib().awaitNotificationInitialization(() ->
           task.onPerformTask(account.tdlib(), () -> {
             if (onDone != null)
@@ -190,7 +198,10 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
   public static void performExternalAction (Context context, int action, TdlibNotificationExtras extras) {
     if (extras == null)
       return;
-    performSyncTask(context, extras.accountId, "external:" + action, (tdlib, onDone) -> {
+    boolean isHiding = action == ExternalAction.MARK_AS_HIDDEN ||
+      action == ExternalAction.MARK_ALL_AS_HIDDEN;
+    int reason = isHiding ? Tdlib.StartReason.NONE : Tdlib.StartReason.NOTIFICATION_ACTION;
+    performSyncTask(context, extras.accountId, "external:" + action, reason, (tdlib, onDone) -> {
       tdlib.incrementNotificationReferenceCount();
       switch (action) {
         case ExternalAction.MARK_AS_HIDDEN:
@@ -220,7 +231,8 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
       return;
     if (StringUtils.isEmpty(text))
       return;
-    performSyncTask(context, extras.accountId, "reply", (tdlib, onDone) -> {
+    int reason = Tdlib.StartReason.NOTIFICATION_REPLY;
+    performSyncTask(context, extras.accountId, "reply", reason, (tdlib, onDone) -> {
       // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
       if (ChatId.isSupergroup(extras.chatId) && !ForumHistory.isForum(extras.topicId)) {
         // Push-only notifications have no topic field in this TDLib schema. Resolve the
@@ -333,13 +345,18 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
 
   private static TdlibManager instance;
 
-  private static TdlibManager instance (int firstAccountId, boolean forceService) {
+  private static TdlibManager instance (
+    int firstAccountId,
+    boolean forceService,
+    @Tdlib.StartReason int reason
+  ) {
     if (instance == null) {
       synchronized (TdlibManager.class) {
         if (instance == null) {
           if (hasInstance.getAndSet(true))
             throw new AssertionError();
-          instance = new TdlibManager(firstAccountId, forceService);
+          instance = new TdlibManager(firstAccountId, forceService, reason);
+          instance.startCheckingPushErrors();
         }
       }
     }
@@ -351,11 +368,18 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
   }
 
   public static TdlibManager instanceForAccountId (int firstAccountId) {
-    return instance(firstAccountId, false);
+    return instanceForAccountId(firstAccountId, Tdlib.StartReason.NONE);
+  }
+
+  public static TdlibManager instanceForAccountId (
+    int firstAccountId,
+    @Tdlib.StartReason int reason
+  ) {
+    return instance(firstAccountId, false, reason);
   }
 
   public static TdlibManager serviceInstance () {
-    return instance(TdlibAccount.NO_ID, true);
+    return instance(TdlibAccount.NO_ID, true, Tdlib.StartReason.NONE);
   }
 
   public static Tdlib getTdlib (int accountId) {
@@ -389,6 +413,7 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
   private final Object counterLock = new Object();
 
   private int preferredAccountId = TdlibAccount.NO_ID;
+  private int switchingAccountId = TdlibAccount.NO_ID;
   private TdlibAccount currentAccount;
 
   private final TdlibListenersGlobal global = new TdlibListenersGlobal(this);
@@ -431,7 +456,7 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
 
   private final DateManager dateManager = new DateManager(this);
 
-  private TdlibManager (int firstInstanceId, boolean forceService) {
+  private TdlibManager (int firstInstanceId, boolean forceService, @Tdlib.StartReason int reason) {
     Client.setLogMessageHandler(0, (verbosityLevel, errorMessage) -> {
       if (verbosityLevel == 0) {
         Crash.Builder b = new Crash.Builder()
@@ -448,7 +473,7 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     this.audio = new AudioController(this, player);
 
     this.crashInfo = Settings.instance().findRecoveryCrash();
-    load(firstInstanceId, forceService);
+    load(firstInstanceId, forceService, reason);
     Settings.instance().addProxyListener(proxyChangeListener);
     notificationQueue().init();
 
@@ -510,12 +535,25 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
   @Override
   @UiThread
   public void onUiStateChanged (int newState) {
+    if (newState == UI.State.PAUSED) {
+      // The process may be killed in background before TDLib leaves the proxy
+      for (TdlibAccount account : accounts) {
+        if (account.hasTdlib(true)) {
+          account.tdlib().trackProxyUse();
+        }
+      }
+    }
     boolean hasUi = newState != UI.State.DESTROYED && newState != UI.State.UNKNOWN;
     if (this.hasUi != hasUi) {
       this.hasUi = hasUi;
       for (TdlibAccount account : accounts) {
         if (account.hasTdlib(true)) {
-          account.tdlib().checkPauseTimeout();
+          final Tdlib tdlib = account.tdlib();
+          if (hasUi) {
+            // Accounts launched before the UI withheld the network
+            tdlib.giveNetwork("ui");
+          }
+          tdlib.checkPauseTimeout();
         }
       }
     }
@@ -604,14 +642,14 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     }
   }
 
-  private void load (int specificAccountId, boolean forceService) {
+  private void load (int specificAccountId, boolean forceService, @Tdlib.StartReason int reason) {
     readAccountConfig();
     TdlibAccount selectedAccount = specificAccountId != TdlibAccount.NO_ID ? accounts.get(specificAccountId) : currentAccount;
     if (forceService && !selectedAccount.isService()) {
       selectedAccount = accounts.get(serviceAccountId());
     }
     final TdlibAccount firstAccount = selectedAccount;
-    if (firstAccount.launch(specificAccountId != TdlibAccount.NO_ID)) {
+    if (firstAccount.launch(specificAccountId != TdlibAccount.NO_ID, reason)) {
       firstAccount.tdlib().awaitInitialization(() -> {
         for (TdlibAccount account : accounts) {
           if (account != firstAccount) {
@@ -656,11 +694,19 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     if (isEmulator) {
       client.send(new TdApi.SetOption("is_emulator", new TdApi.OptionValueBoolean(true)), tdlib.okHandler());
     }
-    if (networkType != null) {
-      client.send(new TdApi.SetNetworkType(networkType), tdlib.okHandler());
-    } else if (Settings.instance().forceDisableNetwork()) {
-      client.send(new TdApi.SetNetworkType(new TdApi.NetworkTypeNone()), tdlib.okHandler());
+    TdApi.NetworkType type =
+      tdlib.isNetworkWithheld() ? new TdApi.NetworkTypeNone() : networkType();
+    if (type != null) {
+      client.send(new TdApi.SetNetworkType(type), tdlib.okHandler());
     }
+  }
+
+  @Nullable
+  TdApi.NetworkType networkType () {
+    if (networkType == null && Settings.instance().forceDisableNetwork()) {
+      return new TdApi.NetworkTypeNone();
+    }
+    return networkType;
   }
 
   // Counters
@@ -827,13 +873,26 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
 
   // Network type
 
+  private final Object networkTypeLock = new Object();
   private TdApi.NetworkType networkType;
 
   public void setNetworkType (TdApi.NetworkType networkType) {
-    this.networkType = networkType;
-    for (TdlibAccount account : accounts) {
-      if (account.hasTdlib(false)) {
-        account.tdlib.setNetworkType(networkType);
+    synchronized (networkTypeLock) {
+      this.networkType = networkType;
+      for (TdlibAccount account : accounts) {
+        if (account.hasTdlib(false)) {
+          account.tdlib.setNetworkType(networkType);
+        }
+      }
+    }
+  }
+
+  void resendNetworkType (Tdlib tdlib) {
+    synchronized (networkTypeLock) {
+      boolean hasNetwork = networkType != null &&
+        networkType.getConstructor() != TdApi.NetworkTypeNone.CONSTRUCTOR;
+      if (hasNetwork) {
+        tdlib.setNetworkType(networkType);
       }
     }
   }
@@ -860,6 +919,16 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     for (TdlibAccount account : accounts) {
       if (account.tdlib != null) {
         account.tdlib.resendNetworkTypeIfNeeded(networkType);
+      }
+    }
+  }
+
+  public void checkLocalNetworkAccess () {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
+      for (TdlibAccount account : accounts) {
+        if (account.hasTdlib(true)) {
+          account.tdlib.checkLocalNetworkAccess(true);
+        }
       }
     }
   }
@@ -1349,6 +1418,17 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     return TdlibAccount.NO_ID;
   }
 
+  public int hasAccountWithUserId (long userId, boolean isDebug) {
+    final int targetInstanceMode = isDebug ? Tdlib.Mode.DEBUG : Tdlib.Mode.NORMAL;
+    for (TdlibAccount account : accounts) {
+      if (account.tdlibInstanceMode() == targetInstanceMode && account.getKnownUserId() == userId &&
+        !account.isUnauthorized() && !account.isLoggingOut()) {
+        return account.id;
+      }
+    }
+    return TdlibAccount.NO_ID;
+  }
+
   public int hasAccountWithName (String firstName, String lastName, int excludeAccountId) {
     final int size = accounts.size();
     for (int i = size - 1; i >= 0; i--) {
@@ -1382,7 +1462,10 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
 
   @UiThread
   public void changePreferredAccountId (int accountId, @AccountSwitchReason int reason, @Nullable RunnableBool after) {
-    if (this.preferredAccountId == accountId) {
+    boolean isSwitching = switchingAccountId != TdlibAccount.NO_ID;
+    boolean isLeavingAlready = reason == SWITCH_REASON_UNAUTHORIZED && isSwitching &&
+      !accounts.get(switchingAccountId).isUnauthorized();
+    if (isLeavingAlready || (!isSwitching && this.preferredAccountId == accountId)) {
       if (after != null) after.runWithBool(false);
       return;
     }
@@ -1394,12 +1477,23 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
       if (after != null) after.runWithBool(false);
       return;
     }
+    switchingAccountId = accountId;
+    boolean wasPreferred = this.preferredAccountId == accountId;
     accounts.get(accountId).tdlib().awaitInitialization(() -> {
-      if (accounts.get(accountId).isUnauthorized()) {
-        if (after != null) after.runWithBool(false);
-        return;
-      }
       runOnUiThread(() -> {
+        if (switchingAccountId != accountId) {
+          if (after != null) {
+            after.runWithBool(!wasPreferred && this.preferredAccountId == accountId);
+          }
+          return;
+        }
+        switchingAccountId = TdlibAccount.NO_ID;
+        if (accounts.get(accountId).isUnauthorized() || this.preferredAccountId == accountId) {
+          if (after != null) {
+            after.runWithBool(false);
+          }
+          return;
+        }
         Log.i(Log.TAG_ACCOUNTS, "Switching preferred account %d -> %d, reason:%d", this.preferredAccountId, accountId, reason);
         int oldAccountId = this.preferredAccountId;
         this.preferredAccountId = accountId;
@@ -1493,6 +1587,7 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     TdlibAccount account = account(accountId);
     if (account.setDeviceRegistered(isRegistered)) {
       saveAccountFlags(account);
+      checkPushErrors();
     }
     if (!isRegistered) {
       TdlibSettingsManager.unregisterDevice(accountId);
@@ -1590,10 +1685,18 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     void onPerformTask (TdlibAccount account, @Nullable Runnable onDone);
   }
 
-  private void performTdlibTask (long pushId, int accountId, TdlibTask task, int limit, Filter<TdlibAccount> filter, @Nullable Runnable after) {
+  private void performTdlibTask (
+    long pushId,
+    int accountId,
+    @Tdlib.StartReason int reason,
+    TdlibTask task,
+    int limit,
+    Filter<TdlibAccount> filter,
+    @Nullable Runnable after
+  ) {
     performTask(accountId, (account, onDone) -> {
       try {
-        account.tdlib();
+        account.tdlib(reason);
       } catch (Throwable t) {
         Log.e("Unable to create TDLib instance", t);
         if (onDone != null)
@@ -1657,7 +1760,7 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
   }
 
   public void sync (long pushId, int accountId, Runnable after, boolean needNotifications, boolean needNetworkRequest, int limit, RunnableData<Tdlib> callback) {
-    performTdlibTask(pushId, accountId, (account, onDone) -> {
+    performTdlibTask(pushId, accountId, Tdlib.StartReason.NONE, (account, onDone) -> {
       Tdlib tdlib = account.tdlib();
       if (callback != null) {
         tdlib.sync(pushId, () -> {
@@ -1687,8 +1790,26 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     return failureCount == 0;
   }
 
+  public void givePushNetwork (int accountId, String reason) {
+    if (accountId != TdlibAccount.NO_ID) {
+      Tdlib tdlib = account(accountId).activeTdlib();
+      if (tdlib != null) {
+        tdlib.giveNetwork(reason);
+      }
+      return;
+    }
+    for (TdlibAccount account : this) {
+      Tdlib tdlib = account.activeTdlib();
+      if (tdlib != null) {
+        tdlib.giveNetwork(reason);
+      }
+    }
+  }
+
   public void processPushOrSync (long pushId, int accountId, String payload,  @Nullable Runnable after) {
-    performTdlibTask(pushId, accountId, (account, onDone) -> account.tdlib().processPushOrSync(pushId, payload, onDone), Config.MAX_RUNNING_TDLIBS, null, after);
+    performTdlibTask(pushId, accountId, Tdlib.StartReason.PUSH, (account, onDone) ->
+      account.tdlib(Tdlib.StartReason.PUSH).processPushOrSync(pushId, payload, onDone),
+      Config.MAX_RUNNING_TDLIBS, null, after);
   }
 
   public void cleanupLoggedOutAccounts () {
@@ -1754,11 +1875,61 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
           Settings.instance().setReportedPushServiceError(null);
         }
       }
+      checkPushErrors();
     }
   }
 
   public boolean hasTokenError () {
     return tokenState == TokenState.ERROR;
+  }
+
+  public static boolean hasPushErrors () {
+    TdlibManager manager = instance;
+    if (manager != null) {
+      return manager.hasPushErrorsImpl();
+    }
+    return Settings.instance().getReportedPushServiceError() != null;
+  }
+
+  private boolean hasPushErrorsImpl () {
+    if (hasTokenError() || Settings.instance().getReportedPushServiceError() != null) {
+      return true;
+    }
+    final int size = accounts.size();
+    for (int accountId = 0; accountId < size; accountId++) {
+      TdlibAccount account = account(accountId);
+      if (!account.isUnauthorized() && !account.isService() && !account.isDeviceRegistered()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private final Object pushErrorsLock = new Object();
+  private boolean checksPushErrors, hadPushErrors;
+
+  private void startCheckingPushErrors () {
+    synchronized (pushErrorsLock) {
+      checksPushErrors = true;
+    }
+    checkPushErrors();
+  }
+
+  private void checkPushErrors () {
+    synchronized (pushErrorsLock) {
+      if (!checksPushErrors) {
+        return;
+      }
+      boolean hasPushErrors = hasPushErrorsImpl();
+      if (hadPushErrors == hasPushErrors) {
+        return;
+      }
+      hadPushErrors = hasPushErrors;
+    }
+    SyncHelper.updatePeriodicSync(AppContext.get());
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+      UI.startNotificationService();
+    }
   }
 
   @TokenState
@@ -2226,6 +2397,7 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     boolean changed = account.isUnauthorized() != isUnauthorized;
     if (account.setUnauthorized(isUnauthorized, userId)) {
       saveAccount(account, ACCOUNT_AUTHORIZATION_CHANGED);
+      checkPushErrors();
     }
     runOnUiThread(() -> {
       if (changed) {

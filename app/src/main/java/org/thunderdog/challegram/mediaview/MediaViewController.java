@@ -147,6 +147,7 @@ import org.thunderdog.challegram.ui.TextController;
 import org.thunderdog.challegram.unsorted.Settings;
 import org.thunderdog.challegram.unsorted.Size;
 import org.thunderdog.challegram.util.HapticMenuHelper;
+import org.thunderdog.challegram.util.OptionDelegate;
 import org.thunderdog.challegram.util.StringList;
 import org.thunderdog.challegram.util.text.BlockSwitches;
 import org.thunderdog.challegram.util.text.Text;
@@ -168,6 +169,7 @@ import org.thunderdog.challegram.widget.VideoTimelineView;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -186,7 +188,13 @@ import me.vkryl.core.MathUtils;
 import me.vkryl.core.StringUtils;
 import me.vkryl.core.collection.IntList;
 import me.vkryl.core.lambda.Destroyable;
+import me.vkryl.core.lambda.Future;
 import me.vkryl.core.lambda.RunnableData;
+import tgx.player.SoftwareVideo;
+import tgx.player.SoftwareVideos;
+import tgx.player.VideoDecoderOption;
+import tgx.player.VideoFailure;
+import tgx.player.VideoFailureReason;
 import tgx.td.ChatId;
 import tgx.td.MessageId;
 import tgx.td.Td;
@@ -739,6 +747,12 @@ public class MediaViewController extends ViewController<MediaViewController.Args
           @Override
           public void onWantsOpenTextFormattingKeyboard () {
             openEmojiKeyboard();
+          }
+
+          @Override
+          public boolean allowTranslation () {
+            return !ChatId.isSecret(getOutputChatId()) &&
+              !ChatId.isSecret(getArgumentsStrict().receiverChatId);
           }
         });
 
@@ -1424,6 +1438,8 @@ public class MediaViewController extends ViewController<MediaViewController.Args
       case MODE_SIMPLE: {
         boolean isVisible = item.getCaption() != null;
         if (isVisible) {
+          TdApi.Message message = item.getMessage();
+          ((CustomTextView) captionView).setCanCopyContent(message == null || message.canBeSaved);
           ((CustomTextView) captionView).setText(item.getCaption().text, item.getCaptionEntities(), false);
           if (!animated && !this.isCaptionVisible) {
             this.isCaptionVisible = true;
@@ -1549,6 +1565,7 @@ public class MediaViewController extends ViewController<MediaViewController.Args
 
   @Override
   public void onMediaChanged (int index, int estimatedTotalSize, MediaItem currentItem, boolean itemCountChanged) {
+    context().checkDisallowScreenshots();
     switch (mode) {
       case MODE_GALLERY: {
         checkView.setChecked(selectDelegate != null && selectDelegate.isMediaItemSelected(index, currentItem));
@@ -1708,6 +1725,11 @@ public class MediaViewController extends ViewController<MediaViewController.Args
       strings.append(R.string.ShowInChat);
     }
 
+    if (getVideoDecoderCell() != null) {
+      ids.append(R.id.btn_videoDecoder);
+      strings.append(R.string.VideoDecoder);
+    }
+
     if (item.canBeReported() && (item.getMessage() != null || stack.getCurrentIndex() == 0)) {
       ids.append(R.id.btn_messageReport);
       strings.append(R.string.Report);
@@ -1746,13 +1768,63 @@ public class MediaViewController extends ViewController<MediaViewController.Args
     }
   }
   
+  private @Nullable MediaCellView getVideoDecoderCell () {
+    MediaItem item = stack.getCurrent();
+    MediaCellView cell = mediaView.findCellForItem(item);
+    return item.isVideo() && !item.isGifType() && cell != null &&
+      cell.getVideoDecoderName() != null && cell.getVideoDecoders().size() > 1 ? cell : null;
+  }
+
+  private static String getVideoDecoderTitle (VideoDecoderOption decoder) {
+    return Lang.getString(decoder.getTitleRes(), decoder.name);
+  }
+
+  private void showVideoDecoders () {
+    MediaCellView cell = getVideoDecoderCell();
+    if (cell == null) {
+      return;
+    }
+    List<VideoDecoderOption> decoders = cell.getVideoDecoders();
+    String currentName = cell.getVideoDecoderName();
+    int count = decoders.size();
+    int[] ids = new int[count];
+    String[] titles = new String[count];
+    int[] colors = new int[count];
+    int[] icons = new int[count];
+    for (int i = 0; i < count; i++) {
+      VideoDecoderOption decoder = decoders.get(i);
+      boolean isCurrent = decoder.name.equals(currentName);
+      ids[i] = R.id.btn_videoDecoder;
+      titles[i] = getVideoDecoderTitle(decoder);
+      colors[i] = isCurrent ? OptionColor.BLUE : OptionColor.NORMAL;
+      icons[i] = isCurrent ? R.drawable.baseline_check_24 : R.drawable.baseline_swap_horiz_24;
+    }
+    showOptions(null, ids, titles, colors, icons, new OptionDelegate() {
+      @Override
+      public Object getTagForItem (int position) {
+        return decoders.get(position);
+      }
+
+      @Override
+      public boolean onOptionItemPressed (View optionItemView, int id) {
+        VideoDecoderOption decoder = (VideoDecoderOption) optionItemView.getTag();
+        if (getVideoDecoderCell() == cell && !decoder.name.equals(cell.getVideoDecoderName())) {
+          cell.chooseVideoDecoder(decoder);
+        }
+        return true;
+      }
+    }, getForcedTheme());
+  }
+
   private ThemeDelegate getForcedTheme () { // TODO actually move this to ViewController?
     return ThemeSet.getBuiltinTheme(ThemeId.NIGHT_BLACK);
   }
 
   @Override
   public boolean shouldDisallowScreenshots () {
-    return mode == MODE_SECRET || !stack.getCurrent().canBeSaved() || super.shouldDisallowScreenshots();
+    MediaItem item = stack.getCurrent();
+    return mode == MODE_SECRET || !item.canBeSaved() || ChatId.isSecret(item.getSourceChatId()) ||
+      super.shouldDisallowScreenshots();
   }
 
   @Override
@@ -1767,6 +1839,8 @@ public class MediaViewController extends ViewController<MediaViewController.Args
           });
         }
       });
+    } else if (id == R.id.btn_videoDecoder) {
+      showVideoDecoders();
     } else if (id == R.id.btn_saveGif) {
       TdApi.File file = item.getTargetFile();
       if (file != null) {
@@ -2391,6 +2465,10 @@ public class MediaViewController extends ViewController<MediaViewController.Args
   }
 
   private void addItems (long chatId, TdApi.MessageTopic topicId, long fromMessageId, int loadCount, TdApi.FoundChatMessages messages) {
+    if (inForceEditMode()) {
+      isLoading = false;
+      return;
+    }
     long messagesChatId = TD.getChatId(messages.messages);
     if (messagesChatId == 0) {
       messagesChatId = chatId;
@@ -2814,6 +2892,10 @@ public class MediaViewController extends ViewController<MediaViewController.Args
       setFullScreen(true);
       setLowProfile(true);
       pipItem = null;
+      MediaCellView cell = mediaView.findCellForItem(stack.getCurrent());
+      if (cell != null) {
+        cell.checkSoftwareVideo();
+      }
     } else if (pipFactor == 1f) {
       setFullScreen(false);
       setLowProfile(false);
@@ -3436,27 +3518,191 @@ public class MediaViewController extends ViewController<MediaViewController.Args
   }
 
   @Override
-  public boolean onDisplayError (@NonNull PlaybackException error, @Nullable MediaItem item) {
-    boolean isGif = item != null && item.isGifType();
-    String info = Lang.getString(U.isUnsupportedFormat(error) ? (isGif ? R.string.GifPlaybackUnsupported : R.string.VideoPlaybackUnsupported) : (isGif ? R.string.GifPlaybackError : R.string.VideoPlaybackError));
-    showOptions(info, new int[]{R.id.btn_view, R.id.btn_cancel}, new String[]{Lang.getString(R.string.ViewVideoError), Lang.getString(R.string.Cancel)}, new int[] {OptionColor.RED, OptionColor.NORMAL}, new int[] {R.drawable.baseline_bug_report_24, R.drawable.baseline_cancel_24}, (itemView, id) -> {
-      if (id == R.id.btn_view) {
-        forceClose();
-        TextController c = new TextController(context, tdlib);
+  public boolean onDisplayError (
+    @NonNull PlaybackException error,
+    @Nullable MediaItem item,
+    boolean needsConnection
+  ) {
+    String info = VideoPlayerView.getErrorText(context, error, item, needsConnection);
+    return showOptions(
+      info,
+      new int[] {R.id.btn_view, R.id.btn_cancel},
+      new String[] {Lang.getString(R.string.ViewVideoError), Lang.getString(R.string.Cancel)},
+      new int[] {OptionColor.RED, OptionColor.NORMAL},
+      new int[] {R.drawable.baseline_bug_report_24, R.drawable.baseline_cancel_24},
+      (itemView, id) -> {
+        if (id == R.id.btn_view) {
+          String decoders = SoftwareVideos.describeFailedVideoDecoders(context, error);
+          showVideoLog(
+            Log.toPreviewString(error) +
+            "\n\n" +
+            (decoders != null ? decoders + "\n\n" : "") +
+            U.getUsefulMetadata(tdlib) +
+            "\n\n" +
+            Log.toString(error, true)
+          );
+        }
+        return true;
+      },
+      getForcedTheme()
+    ) != null;
+  }
 
-        String log =
-          Log.toPreviewString(error) +
-          "\n\n" +
-          U.getUsefulMetadata(tdlib) +
-          "\n\n" +
-          Log.toString(error, true);
+  private boolean canShowVideoAlert (MediaItem item, @Nullable MediaCellView cell) {
+    // The viewer of self-destructing media closes once the finger is lifted
+    return stack.getCurrent() == item && cell != null && !inPictureInPicture &&
+      mode != MODE_SECRET && (popupView == null || !popupView.isWindowHidden());
+  }
 
-        c.setArguments(TextController.Arguments.fromRawText(Lang.getString(R.string.VideoErrorLog), log, "text/plain"));
-        context.navigation().navigateTo(c);
-      }
-      return true;
-    }, getForcedTheme());
+  @Override
+  public boolean onVideoFailure (MediaItem item, VideoFailure failure) {
+    MediaCellView cell = mediaView.findCellForItem(item);
+    // A decoder fails while the video plays, e.g. under another popup, and is reported again then
+    boolean isCovered = failure.decoderName != null && popupView != null &&
+      context.getCurrentPopupWindow() != popupView;
+    if (!canShowVideoAlert(item, cell) || isCovered) {
+      return false;
+    }
+    if (failure.reason == VideoFailureReason.NO_OUTPUT &&
+      failure.error instanceof PlaybackException) {
+      return onDisplayError((PlaybackException) failure.error, item, false);
+    }
+    String info;
+    int decoderRes = R.string.VideoDecoderCurrent;
+    switch (failure.reason) {
+      case DROPS_FRAMES:
+        info = Lang.getString(R.string.VideoDecoderDropsFrames);
+        break;
+      case NO_FRAMES:
+        info = Lang.getString(R.string.VideoDecoderNoFrames);
+        break;
+      case CHOSEN_FAILED:
+        info = Lang.getString(R.string.VideoDecoderChosenFailed);
+        decoderRes = R.string.VideoDecoderFailed;
+        break;
+      case NEEDS_CONNECTION:
+        info = Lang.getString(R.string.VideoPlaybackNeedsConnection);
+        break;
+      default:
+        info = Lang.getString(R.string.VideoNoDecoder, failure.getFormatName());
+        break;
+    }
+    String decoder = failure.decoder != null ?
+      getVideoDecoderTitle(failure.decoder) : failure.decoderName;
+    if (decoder != null) {
+      info += "\n\n" + Lang.getString(decoderRes, decoder);
+    }
+    return showVideoAlert(
+      item,
+      cell,
+      info,
+      failure.otherDecoders,
+      failure::describe,
+      failure.error
+    );
+  }
+
+  private boolean showVideoAlert (
+    MediaItem item,
+    MediaCellView cell,
+    String info,
+    List<VideoDecoderOption> decoders,
+    Future<String> details,
+    @Nullable Throwable error
+  ) {
+    int decoderCount = decoders.size();
+    IntList ids = new IntList(decoderCount + 3);
+    IntList colors = new IntList(decoderCount + 3);
+    IntList icons = new IntList(decoderCount + 3);
+    StringList titles = new StringList(decoderCount + 3);
+    for (VideoDecoderOption decoder : decoders) {
+      ids.append(R.id.btn_videoDecoder);
+      titles.append(getVideoDecoderTitle(decoder));
+      colors.append(OptionColor.NORMAL);
+      icons.append(R.drawable.baseline_swap_horiz_24);
+    }
+    ids.append(R.id.btn_play);
+    titles.append(R.string.SoftwareVideoContinue);
+    colors.append(OptionColor.NORMAL);
+    icons.append(R.drawable.baseline_play_circle_filled_24_white);
+    ids.append(R.id.btn_view);
+    titles.append(R.string.SoftwareVideoDetails);
+    colors.append(OptionColor.RED);
+    icons.append(R.drawable.baseline_bug_report_24);
+    ids.append(R.id.btn_cancel);
+    titles.append(R.string.Cancel);
+    colors.append(OptionColor.NORMAL);
+    icons.append(R.drawable.baseline_cancel_24);
+    PopupLayout popupLayout = showOptions(
+      info, ids.get(), titles.get(), colors.get(), icons.get(), new OptionDelegate() {
+        @Override
+        public Object getTagForItem (int position) {
+          return position < decoderCount ? decoders.get(position) : null;
+        }
+
+        @Override
+        public boolean onOptionItemPressed (View optionItemView, int id) {
+          if (id == R.id.btn_view) {
+            showVideoLog(
+              details.getValue() +
+              "\n\n" +
+              U.getUsefulMetadata(tdlib) +
+              (error != null ? "\n\n" + Log.toString(error, true) : "")
+            );
+          } else if (id == R.id.btn_play || id == R.id.btn_videoDecoder) {
+            if (stack.getCurrent() == item && mediaView.findCellForItem(item) == cell) {
+              if (id == R.id.btn_videoDecoder) {
+                cell.chooseVideoDecoder((VideoDecoderOption) optionItemView.getTag());
+              }
+              cell.setVideoPlaying(true);
+            }
+          }
+          return true;
+        }
+      },
+      getForcedTheme()
+    );
+    if (popupLayout == null) {
+      return false;
+    }
+    cell.setVideoPlaying(false);
     return true;
+  }
+
+  private void showVideoLog (String log) {
+    forceClose();
+    TextController c = new TextController(context, tdlib);
+    String title = Lang.getString(R.string.VideoErrorLog);
+    c.setArguments(TextController.Arguments.fromRawText(title, log, "text/plain"));
+    context.navigation().navigateTo(c);
+  }
+
+  @Override
+  public boolean onSoftwareVideo (MediaItem item, SoftwareVideo softwareVideo) {
+    MediaCellView cell = mediaView.findCellForItem(item);
+    if (!canShowVideoAlert(item, cell)) {
+      return false;
+    }
+    String info;
+    switch (softwareVideo.reason) {
+      case START_FAILED:
+        info = Lang.getString(R.string.SoftwareVideoStartFailed);
+        break;
+      case DECODING_FAILED:
+        info = Lang.getString(R.string.SoftwareVideoDecodingFailed);
+        break;
+      default:
+        info = Lang.getString(R.string.SoftwareVideoUnsupported, softwareVideo.getFormatName());
+        break;
+    }
+    return showVideoAlert(
+      item,
+      cell,
+      info,
+      Collections.emptyList(),
+      softwareVideo::describe,
+      softwareVideo.error
+    );
   }
 
   @Override
@@ -4215,7 +4461,7 @@ public class MediaViewController extends ViewController<MediaViewController.Args
     if (index == -1) {
       return false;
     }
-    if (mediaView == null || mediaView.isMovingItem()) {
+    if (mediaView == null || mediaView.isMovingItem() || inForceEditMode()) {
       return false;
     }
     /*TODO?
@@ -4687,12 +4933,12 @@ public class MediaViewController extends ViewController<MediaViewController.Args
     }
 
     public void deleteItem (int indexInStack, MediaItem item) {
+      if (this.indexInStack > indexInStack) {
+        this.indexInStack--;
+      }
       int index = indexOf(item);
       if (index != -1) {
         items.remove(index);
-        if (this.indexInStack > indexInStack) {
-          this.indexInStack--;
-        }
         adapter.notifyItemRemoved(index);
         adapter.controller.thumbsRecyclerView.invalidateItemDecorations();
       }

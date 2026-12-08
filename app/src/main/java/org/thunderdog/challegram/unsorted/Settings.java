@@ -244,6 +244,7 @@ public class Settings {
   private static final String KEY_CHAT_DO_NOT_TRANSLATE_MODE = "settings_chat_do_not_translate_mode";
   private static final String KEY_CHAT_DO_NOT_TRANSLATE_LIST = "settings_chat_do_not_translate_list";
   private static final String KEY_CHAT_TRANSLATE_RECENTS = "language_recents";
+  private static final String KEY_CODE_LANGUAGE_RECENTS = "code_language_recents";
   private static final String KEY_DEFAULT_LANGUAGE_FOR_TRANSLATE_DRAFT = "language_draft_translate";
   private static final String KEY_INSTANT_VIEW = "settings_iv_mode";
   private static final String KEY_RESTRICT_CONTENT = "settings_restrict_content";
@@ -1280,6 +1281,21 @@ public class Settings {
 
   public void clearTranslateLanguageRecents () {
     pmc.remove(KEY_CHAT_TRANSLATE_RECENTS);
+  }
+
+  public ArrayList<String> getCodeLanguageRecents () {
+    final String[] recents = pmc.getStringArray(KEY_CODE_LANGUAGE_RECENTS);
+    return recents != null ? new ArrayList<>(Arrays.asList(recents)) : new ArrayList<>();
+  }
+
+  public void addCodeLanguageRecent (String language) {
+    final ArrayList<String> recents = getCodeLanguageRecents();
+    recents.remove(language);
+    recents.add(0, language);
+    while (recents.size() > 5) {
+      recents.remove(recents.size() - 1);
+    }
+    pmc.putStringArray(KEY_CODE_LANGUAGE_RECENTS, recents.toArray(new String[0]));
   }
 
   public static final int CHAT_MODE_2LINE = 1;
@@ -4701,6 +4717,10 @@ public class Settings {
   private static final String KEY_PROXY_ITEM_PREFIX = "proxy_item_";
   // type:byte[] description: Proxy configuration (constructor, server, port, ?username, ?password)
   private static final String KEY_PROXY_PREFIX_CONFIG = KEY_PROXY_ITEM_PREFIX + "config_"; // + proxy_id
+  // type:byte[] description: Web proxy configuration, apart, as older builds remove unknown ones
+  private static final String KEY_WEB_PROXY_PREFIX_CONFIG = "web_proxy_config_"; // + proxy_id
+  // type:String[] description: Profiles of WebView of carriers, deleted at the next start
+  private static final String KEY_WEB_PROXY_PROFILES = "web_proxy_profiles";
   // type:long   description: Last connection time (in milliseconds)
   @Deprecated
   private static final String KEY_PROXY_PREFIX_CONNECTION_TIME = KEY_PROXY_ITEM_PREFIX + "time_"; // + proxy_id + "_" + accountId
@@ -4712,12 +4732,17 @@ public class Settings {
   private static final String KEY_PROXY_PREFIX_LAST_CONNECTION = KEY_PROXY_ITEM_PREFIX + "connect_";
   // type:long[] description: {time pong received, ping value}
   private static final String KEY_PROXY_PREFIX_LAST_PING = KEY_PROXY_ITEM_PREFIX + "ping_";
+  // type:long description: Last time TDLib was connected through the proxy (in milliseconds)
+  private static final String KEY_PROXY_PREFIX_LAST_USE = KEY_PROXY_ITEM_PREFIX + "used_";
 
   public static final int PROXY_FLAG_ENABLED = 1;
   public static final int PROXY_FLAG_USE_FOR_CALLS = 1 << 1;
   public static final int PROXY_FLAG_SHOW_ERRORS = 1 << 2;
   public static final int PROXY_FLAG_SWITCH_AUTOMATICALLY = 1 << 3;
   public static final int PROXY_FLAG_SWITCH_ALLOW_DIRECT = 1 << 4;
+  public static final int PROXY_FLAG_LOCAL_NETWORK_REQUESTED = 1 << 5;
+  public static final int PROXY_FLAG_LOCAL_NETWORK_DENIED = 1 << 6;
+  public static final int PROXY_FLAG_CHECK_AUTOMATICALLY = 1 << 7;
 
   public static final int PROXY_ID_UNKNOWN = -1;
   public static final int PROXY_ID_NONE = 0;
@@ -4760,7 +4785,9 @@ public class Settings {
    * @return Number of available proxy configurations
    */
   public int getAvailableProxyCount () {
-    return (int) pmc.getSizeByPrefix(KEY_PROXY_PREFIX_CONFIG);
+    long count = pmc.getSizeByPrefix(KEY_PROXY_PREFIX_CONFIG);
+    count += pmc.getSizeByPrefix(KEY_WEB_PROXY_PREFIX_CONFIG);
+    return (int) count;
   }
 
   /**
@@ -4774,7 +4801,7 @@ public class Settings {
    * @return Current proxy flags.
    */
   public int getProxySettings () {
-    return pmc.getByte(KEY_PROXY_SETTINGS, (byte) 0);
+    return pmc.getByte(KEY_PROXY_SETTINGS, (byte) 0) & 0xFF;
   }
 
   /**
@@ -4855,7 +4882,11 @@ public class Settings {
    */
   public @Nullable Proxy getProxyConfig (int proxyId) {
     if (proxyId != PROXY_ID_NONE) {
-      Proxy proxy = readProxy(proxyId, pmc.getByteArray(KEY_PROXY_PREFIX_CONFIG + proxyId), null);
+      byte[] data = pmc.getByteArray(KEY_PROXY_PREFIX_CONFIG + proxyId);
+      if (data == null) {
+        data = pmc.getByteArray(KEY_WEB_PROXY_PREFIX_CONFIG + proxyId);
+      }
+      Proxy proxy = readProxy(proxyId, data, null);
       if (proxy == null) {
         Log.e("Configuration unavailable, proxyId:%d", proxyId);
       }
@@ -4914,6 +4945,11 @@ public class Settings {
           type = http;
           break;
         }
+        case Proxy.TYPE_WEB: {
+          String path = blob.readString();
+          type = new TdApi.ProxyTypeWeb(path, blob.readString());
+          break;
+        }
         default:
           throw new UnsupportedOperationException(Integer.toString(typeId));
       }
@@ -4932,6 +4968,7 @@ public class Settings {
       case TdApi.ProxyTypeHttp.CONSTRUCTOR:
         return ((TdApi.ProxyTypeHttp) type).username;
       case TdApi.ProxyTypeMtproto.CONSTRUCTOR:
+      case TdApi.ProxyTypeWeb.CONSTRUCTOR:
         return null;
       default: {
         Td.assertProxyType_40673e07();
@@ -4947,6 +4984,7 @@ public class Settings {
       case TdApi.ProxyTypeHttp.CONSTRUCTOR:
         return ((TdApi.ProxyTypeHttp) type).password;
       case TdApi.ProxyTypeMtproto.CONSTRUCTOR:
+      case TdApi.ProxyTypeWeb.CONSTRUCTOR:
         return null;
       default: {
         Td.assertProxyType_40673e07();
@@ -4963,6 +5001,8 @@ public class Settings {
         return 2;
       case TdApi.ProxyTypeHttp.CONSTRUCTOR:
         return 3;
+      case TdApi.ProxyTypeWeb.CONSTRUCTOR:
+        return 4;
       default:
         Td.assertProxyType_40673e07();
         throw Td.unsupported(type);
@@ -4977,6 +5017,8 @@ public class Settings {
         return Proxy.TYPE_MTPROTO;
       case TdApi.ProxyTypeHttp.CONSTRUCTOR:
         return Proxy.TYPE_HTTP;
+      case TdApi.ProxyTypeWeb.CONSTRUCTOR:
+        return Proxy.TYPE_WEB;
       default:
         Td.assertProxyType_40673e07();
         throw Td.unsupported(type);
@@ -5015,6 +5057,14 @@ public class Settings {
 
         break;
       }
+      case Proxy.TYPE_WEB: {
+        TdApi.ProxyTypeWeb web = (TdApi.ProxyTypeWeb) proxy.type;
+
+        size += Blob.sizeOf(web.path != null ? web.path : "", true);
+        size += Blob.sizeOf(web.secret != null ? web.secret : "", true);
+
+        break;
+      }
     }
 
     blob = new Blob(size);
@@ -5040,6 +5090,14 @@ public class Settings {
 
         writeProxyCredentials(blob, http.username, http.password);
         blob.writeByte((byte) (http.httpOnly ? 1 : 0));
+
+        break;
+      }
+      case Proxy.TYPE_WEB: {
+        TdApi.ProxyTypeWeb web = (TdApi.ProxyTypeWeb) proxy.type;
+
+        blob.writeString(web.path != null ? web.path : "");
+        blob.writeString(web.secret != null ? web.secret : "");
 
         break;
       }
@@ -5074,12 +5132,20 @@ public class Settings {
   public int getExistingProxyId (@NonNull TdApi.Proxy proxy) {
     final byte[] data = serializeProxy(proxy);
     if (data != null) {
-      String existingKey = pmc.findByValue(KEY_PROXY_PREFIX_CONFIG, data);
+      final String configPrefix = getProxyConfigPrefix(proxy.type);
+      String existingKey = pmc.findByValue(configPrefix, data);
       if (existingKey != null) {
-        return StringUtils.parseInt(existingKey.substring(KEY_PROXY_PREFIX_CONFIG.length()));
+        return StringUtils.parseInt(existingKey.substring(configPrefix.length()));
       }
     }
     return PROXY_ID_NONE;
+  }
+
+  private static String getProxyConfigPrefix (@NonNull TdApi.ProxyType type) {
+    if (type.getConstructor() == TdApi.ProxyTypeWeb.CONSTRUCTOR) {
+      return KEY_WEB_PROXY_PREFIX_CONFIG;
+    }
+    return KEY_PROXY_PREFIX_CONFIG;
   }
 
   public void trackSuccessfulConnection (int proxyId, long timestampMs, long resultMs, boolean isPing) {
@@ -5098,6 +5164,21 @@ public class Settings {
     }
   }
 
+  public void trackProxyUse (int proxyId, long timestampMs) {
+    if (proxyId <= Settings.PROXY_ID_UNKNOWN) {
+      throw new IllegalArgumentException(Integer.toString(proxyId));
+    }
+    pmc.putLong(KEY_PROXY_PREFIX_LAST_USE + proxyId, timestampMs);
+  }
+
+  public long getProxyLastUseTime (int proxyId) {
+    // Earlier versions kept only the times of connections
+    long[] lastConnection = pmc.getLongArray(KEY_PROXY_PREFIX_LAST_CONNECTION + proxyId);
+    long lastConnectionTime = lastConnection != null && lastConnection.length > 0 ?
+      lastConnection[0] : 0;
+    return Math.max(pmc.getLong(KEY_PROXY_PREFIX_LAST_USE + proxyId, 0), lastConnectionTime);
+  }
+
   public int addOrUpdateProxy (@NonNull TdApi.Proxy proxy, @Nullable String proxyDescription, boolean setAsCurrent) {
     return addOrUpdateProxy(proxy, proxyDescription, setAsCurrent, PROXY_ID_NONE);
   }
@@ -5113,6 +5194,7 @@ public class Settings {
    */
   public int addOrUpdateProxy (@NonNull TdApi.Proxy proxy, @Nullable String proxyDescription, boolean setAsCurrent, int existingProxyId) {
     final byte[] data = serializeProxy(proxy);
+    final String configPrefix = getProxyConfigPrefix(proxy.type);
     final int proxyId;
     if (proxyDescription != null) {
       proxyDescription = proxyDescription.trim();
@@ -5127,17 +5209,26 @@ public class Settings {
 
     if (existingProxyId != PROXY_ID_NONE) {
       proxyId = existingProxyId;
-      editor.putByteArray(KEY_PROXY_PREFIX_CONFIG + proxyId, data);
+      if (!Arrays.equals(pmc.getByteArray(configPrefix + proxyId), data)) {
+        editor.remove(KEY_PROXY_PREFIX_LAST_USE + proxyId);
+        editor.remove(KEY_PROXY_PREFIX_LAST_CONNECTION + proxyId);
+      }
+      if (configPrefix.equals(KEY_PROXY_PREFIX_CONFIG)) {
+        editor.remove(KEY_WEB_PROXY_PREFIX_CONFIG + proxyId);
+      } else {
+        editor.remove(KEY_PROXY_PREFIX_CONFIG + proxyId);
+      }
+      editor.putByteArray(configPrefix + proxyId, data);
     } else {
-      String existingKey = pmc.findByValue(KEY_PROXY_PREFIX_CONFIG, data);
+      String existingKey = pmc.findByValue(configPrefix, data);
       if (existingKey != null) {
-        proxyId = StringUtils.parseInt(existingKey.substring(KEY_PROXY_PREFIX_CONFIG.length()));
+        proxyId = StringUtils.parseInt(existingKey.substring(configPrefix.length()));
         abort = availableProxyId == proxyId && (proxySettings & PROXY_FLAG_ENABLED) != 0;
       } else {
         proxyId = getInt(KEY_PROXY_LAST_ID, PROXY_ID_NONE) + 1;
 
         editor.putInt(KEY_PROXY_LAST_ID, proxyId); // incrementing
-        editor.putByteArray(KEY_PROXY_PREFIX_CONFIG + proxyId, data);
+        editor.putByteArray(configPrefix + proxyId, data);
         editor.removeByPrefix(KEY_PROXY_PREFIX_CONNECTION_TIME + proxyId);
         isNewAdd = true;
       }
@@ -5202,12 +5293,17 @@ public class Settings {
 
     pmc.edit();
     pmc.remove(KEY_PROXY_PREFIX_CONFIG + proxyId);
+    pmc.remove(KEY_WEB_PROXY_PREFIX_CONFIG + proxyId);
     pmc.removeByPrefix(KEY_PROXY_PREFIX_CONNECTION_TIME + proxyId);
+    pmc.remove(KEY_PROXY_PREFIX_LAST_USE + proxyId);
     pmc.apply();
 
     if (availableProxyId == proxyId) {
       int newProxyId = PROXY_ID_NONE;
       String firstConfigKey = pmc.findFirst(KEY_PROXY_PREFIX_CONFIG);
+      if (firstConfigKey == null) {
+        firstConfigKey = pmc.findFirst(KEY_WEB_PROXY_PREFIX_CONFIG);
+      }
       if (firstConfigKey != null) {
         int i = firstConfigKey.lastIndexOf('_');
         if (i != -1) {
@@ -5221,6 +5317,29 @@ public class Settings {
     }
 
     return true;
+  }
+
+  public void addWebProxyProfile (String name) {
+    String[] names = pmc.getStringArray(KEY_WEB_PROXY_PROFILES);
+    if (names == null) {
+      names = new String[] {name};
+    } else {
+      names = Arrays.copyOf(names, names.length + 1);
+      names[names.length - 1] = name;
+    }
+    pmc.putStringArray(KEY_WEB_PROXY_PROFILES, names);
+  }
+
+  public @Nullable String[] getWebProxyProfiles () {
+    return pmc.getStringArray(KEY_WEB_PROXY_PROFILES);
+  }
+
+  public @Nullable String[] takeWebProxyProfiles () {
+    String[] names = pmc.getStringArray(KEY_WEB_PROXY_PROFILES);
+    if (names != null) {
+      pmc.remove(KEY_WEB_PROXY_PROFILES);
+    }
+    return names;
   }
 
   public static final double PROXY_UPDATE_AWAIT_SECONDS = 1.5;
@@ -5261,7 +5380,8 @@ public class Settings {
     @IntDef({
       TYPE_SOCKS5,
       TYPE_MTPROTO,
-      TYPE_HTTP
+      TYPE_HTTP,
+      TYPE_WEB
     })
     public @interface Type {
     }
@@ -5269,6 +5389,7 @@ public class Settings {
     private static final int TYPE_SOCKS5 = 1;
     private static final int TYPE_MTPROTO = 2;
     private static final int TYPE_HTTP = 3;
+    private static final int TYPE_WEB = 4;
 
     private static final int ORDER_UNSET = -1;
 
@@ -5287,6 +5408,11 @@ public class Settings {
     public @Nullable TdApi.Error pingError;
     public int pingErrorCount;
     public int winState;
+    public boolean isLocalNetworkBlocked;
+    public long siteMs = PROXY_TIME_UNSET;
+    public int siteStatus;
+    public int siteCount;
+    public @Nullable TdApi.WebProxyCarrierError checkCarrierError;
 
     public Proxy (int id, @Nullable TdApi.Proxy proxy, @Nullable String description) {
       if (id != PROXY_ID_NONE && proxy == null)
@@ -5314,11 +5440,18 @@ public class Settings {
       return proxy != null && canUseForCalls(proxy.type);
     }
 
+    public boolean isWeb () {
+      return proxy != null && proxy.type.getConstructor() == TdApi.ProxyTypeWeb.CONSTRUCTOR;
+    }
+
     public CharSequence getName () {
       if (proxy == null) {
         return null;
       }
-      final String name = StringUtils.isEmpty(description) ? proxy.server + ":" + proxy.port : description;
+      String name = description;
+      if (StringUtils.isEmpty(name)) {
+        name = proxy.server + ":" + proxy.port;
+      }
       int stringRes;
       switch (proxy.type.getConstructor()) {
         case TdApi.ProxyTypeSocks5.CONSTRUCTOR: {
@@ -5336,6 +5469,14 @@ public class Settings {
         case TdApi.ProxyTypeHttp.CONSTRUCTOR:
           stringRes = R.string.ProxyHttp;
           break;
+        case TdApi.ProxyTypeWeb.CONSTRUCTOR: {
+          TdApi.ProxyTypeWeb web = (TdApi.ProxyTypeWeb) proxy.type;
+          if (StringUtils.isEmpty(description)) {
+            name = StringUtils.isEmpty(web.path) ? proxy.server : proxy.server + "/" + web.path;
+          }
+          stringRes = R.string.ProxyWeb;
+          break;
+        }
         default:
           Td.assertProxyType_40673e07();
           throw Td.unsupported(proxy.type);
@@ -5482,6 +5623,23 @@ public class Settings {
           } catch (IllegalArgumentException ignored) {
           }
         }
+      }
+    }
+    for (final LevelDB.Entry entry : pmc.find(KEY_WEB_PROXY_PREFIX_CONFIG)) {
+      String id = entry.key().substring(KEY_WEB_PROXY_PREFIX_CONFIG.length());
+      int proxyId = StringUtils.parseInt(id);
+      if (proxyId <= PROXY_ID_NONE) {
+        continue;
+      }
+      if (blob == null)
+        blob = new Blob();
+      Proxy proxy = readProxy(proxyId, entry.asByteArray(), blob);
+      if (proxy != null) {
+        proxy.order = order != null ? ArrayUtils.indexOf(order, proxyId) : Proxy.ORDER_UNSET;
+        proxies.add(proxy);
+      } else {
+        Log.w("Removing web proxy configuration, because it cannot be read, proxyId:%d", proxyId);
+        removeProxy(proxyId);
       }
     }
     Collections.sort(proxies);
@@ -6802,6 +6960,9 @@ public class Settings {
   // Sync
 
   public long getPeriodicSyncFrequencySeconds () {
+    if (isReceivingPushMessages()) {
+      return TimeUnit.HOURS.toSeconds(1);
+    }
     // TODO
     return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N ? TimeUnit.MINUTES.toSeconds(30) : TimeUnit.HOURS.toSeconds(1);
   }
@@ -7446,6 +7607,13 @@ public class Settings {
 
   public int getLastReceivedPushMessageTtl () {
     return pmc.getInt(KEY_PUSH_LAST_TTL, 0);
+  }
+
+  public boolean isReceivingPushMessages () {
+    long receivedTime = getLastReceivedPushMessageReceivedTime();
+    long now = System.currentTimeMillis();
+    return receivedTime <= now && now - receivedTime < TimeUnit.DAYS.toMillis(1) &&
+      !TdlibManager.hasPushErrors();
   }
 
   public interface PushStatsListener {

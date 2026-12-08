@@ -3492,8 +3492,18 @@ public abstract class ViewController<T> implements Future<View>, ThemeChangeList
     onFocusStateChanged();
     notifyFocusChanged(true);
     context.addKeyEventListener(this);
+    if (tdlib != null && tdlib.isUnauthorized() &&
+      (!context.hasTdlib() || context.currentTdlib() != tdlib)) {
+      context.setScreenTdlib(tdlib);
+    }
     if (Config.ENABLE_TEST_HOOKS) {
       updateScreenMarker();
+    }
+  }
+
+  private void releaseScreenTdlib () {
+    if (tdlib != null && context.screenTdlib() == tdlib) {
+      context.setScreenTdlib(null);
     }
   }
 
@@ -3517,6 +3527,7 @@ public abstract class ViewController<T> implements Future<View>, ThemeChangeList
     onFocusStateChanged();
     notifyFocusChanged(false);
     context.removeKeyEventListener(this);
+    releaseScreenTdlib();
   }
 
   @CallSuper
@@ -3679,6 +3690,10 @@ public abstract class ViewController<T> implements Future<View>, ThemeChangeList
       }
       if (contentView != null && tdlib != null) {
         tdlib.decrementUiReferenceCount();
+      }
+      if (isFocused()) {
+        // The next screen of a login, e.g. the password's, destroys the code's in its onFocus
+        releaseScreenTdlib();
       }
       unsubscribeFromControllerUpdates();
       View view = getCustomHeaderCell();

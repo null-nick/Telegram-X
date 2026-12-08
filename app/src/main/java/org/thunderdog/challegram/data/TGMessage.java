@@ -8397,6 +8397,11 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
       return clickCallback;
     return clickCallback = new Text.ClickCallback() {
       @Override
+      public boolean canCopyContent () {
+        return canBeSaved();
+      }
+
+      @Override
       public boolean onCommandClick (View view, Text text, TextPart part, String command, boolean isLongPress) {
         if (isLongPress) {
           messagesController().onCommandLongPressed(TGMessage.this, command);
@@ -10406,7 +10411,8 @@ public abstract class TGMessage implements InvalidateContentProvider, TdlibDeleg
   }
 
   public boolean isTranslatable () {
-    return !Td.isEmpty(textToTranslate) && (flags & FLAG_UNSUPPORTED) == 0 && !Settings.instance().isNotTranslatableLanguage(textToTranslateOriginalLanguage);
+    return !isSecretChat() && !Td.isEmpty(textToTranslate) && (flags & FLAG_UNSUPPORTED) == 0 &&
+      !Settings.instance().isNotTranslatableLanguage(textToTranslateOriginalLanguage);
   }
 
   @Override

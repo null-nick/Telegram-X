@@ -28,6 +28,7 @@ import android.os.Bundle;
 import android.os.Parcelable;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.text.Spanned;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
@@ -80,6 +81,7 @@ public class Intents {
   public static final int ACTIVITY_RESULT_RINGTONE_NOTIFICATION = 108;
   public static final int ACTIVITY_RESULT_VIDEO_CAPTURE = 109;
   public static final int ACTIVITY_RESULT_MANAGE_STORAGE = 110;
+  public static final int ACTIVITY_RESULT_RESOLUTION_BOT = 111;
 
   private static final String PACKAGE_NAME = BuildConfig.APPLICATION_ID; // AppContext.get().getPackageName();
 
@@ -369,10 +371,7 @@ public class Intents {
 
   private static boolean openFile (final BaseActivity context, final File file, @Nullable String mimeTypeRaw, final boolean isRetry) {
     if (!isRetry) {
-      String newMimeType = U.resolveMimeType(file.getPath());
-      if (!StringUtils.isEmpty(newMimeType)) {
-        mimeTypeRaw = newMimeType;
-      }
+      mimeTypeRaw = U.resolveFileMimeType(file.getPath(), mimeTypeRaw);
     }
     final String mimeType = mimeTypeRaw;
     if (context.permissions().requestReadExternalStorage(file, granted -> {
@@ -554,13 +553,17 @@ public class Intents {
     }
   }
 
-  public static void shareText (String text) {
+  public static void shareText (CharSequence text) {
     try {
       Intent intent;
 
       intent = new Intent(Intent.ACTION_SEND);
       intent.setType("text/plain");
-      intent.putExtra(Intent.EXTRA_TEXT, text);
+      intent.putExtra(Intent.EXTRA_TEXT, text.toString());
+      String htmlText = text instanceof Spanned ? TD.toHtmlCopyText((Spanned) text) : null;
+      if (htmlText != null) {
+        intent.putExtra(Intent.EXTRA_HTML_TEXT, htmlText);
+      }
 
       UI.startActivity(Intent.createChooser(intent, Lang.getString(R.string.ShareTitleText)));
     } catch (Throwable t) {
@@ -718,6 +721,15 @@ public class Intents {
   public static Intent valueOfAnswerCall (int accountId, int callId) {
     Intent intent = valueOfCall(accountId, callId);
     intent.putExtra(KEY_ANSWER_CALL, true);
+    return intent;
+  }
+
+  public static Intent valueOfAnswerCallInApp (int accountId, int callId) {
+    Intent intent = valueOfCallInApp(false);
+    intent.putExtra(KEY_ANSWER_CALL, true);
+    intent.putExtra(KEY_ACCOUNT_ID, accountId);
+    intent.putExtra(KEY_CALL_ID, callId);
+    intent.putExtra(KEY_CALL_BACK_TOKEN, callBackToken());
     return intent;
   }
 

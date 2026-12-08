@@ -109,7 +109,7 @@ public class GifActor implements GifState.Callback, TGPlayerController.TrackChan
             TdApi.File resultFile = (TdApi.File) object;
             Td.copyTo(resultFile, file.getFile());
             if (resultFile.local.isDownloadingCompleted) {
-              dispatchFileLoaded();
+              dispatchFileLoaded(resultFile);
             } else {
               flags |= FLAG_LOADING_FILE;
               if (!resultFile.local.isDownloadingActive) {
@@ -133,7 +133,7 @@ public class GifActor implements GifState.Callback, TGPlayerController.TrackChan
           TdApi.File resultFile = (TdApi.File) object;
           Td.copyTo(resultFile, file.getFile());
           if (resultFile.local.isDownloadingCompleted) {
-            dispatchFileLoaded();
+            dispatchFileLoaded(resultFile);
           } else if (!resultFile.local.isDownloadingActive) {
             Log.e(Log.TAG_GIF_LOADER, "DownloadFile ignored: %s", resultFile);
           }
@@ -173,6 +173,7 @@ public class GifActor implements GifState.Callback, TGPlayerController.TrackChan
     boolean newIsFrozen = state != TGPlayerController.STATE_NONE;
     if (isPlayingRoundVideo != newIsFrozen || newIsFrozen) {
       isPlayingRoundVideo = newIsFrozen;
+      GifState gif = this.gif;
       if (gif != null) {
         gif.setFrozen(isPlayingRoundVideo && lastTimeStamp == 0);
       }
@@ -191,6 +192,7 @@ public class GifActor implements GifState.Callback, TGPlayerController.TrackChan
       return;
     }
 
+    setHoldsTdlib(true);
     if (this.file instanceof GifFileRemote) {
       this.file.tdlib().client().send(new TdApi.GetRemoteFile(file.remote.id, new TdApi.FileTypeAnimation()), remoteFileHandler);
     } else {
@@ -213,6 +215,24 @@ public class GifActor implements GifState.Callback, TGPlayerController.TrackChan
         thread.onDestroy(this);
       }
     }
+    setHoldsTdlib(false);
+  }
+
+  private boolean holdsTdlib;
+
+  private void setHoldsTdlib (boolean holds) {
+    Tdlib tdlib = file.tdlib();
+    synchronized (this) {
+      if (tdlib == null || holdsTdlib == holds) {
+        return;
+      }
+      holdsTdlib = holds;
+      if (holds) {
+        tdlib.incrementFileReferenceCount();
+      } else {
+        tdlib.decrementFileReferenceCount();
+      }
+    }
   }
 
   // GifBridge thread
@@ -225,10 +245,29 @@ public class GifActor implements GifState.Callback, TGPlayerController.TrackChan
   }
 
   private float lastProgress;
-  // TG or HTTP reader thread
-  public void cacheProgress (float progress) {
+  private void cacheProgress (float progress) {
     if (progress != 0f) {
       lastProgress = progress;
+    }
+  }
+
+  // GifBridge thread
+  private @Nullable String decodingPath;
+  private int decodingStarts;
+
+  public void onUpdateFile (TdApi.File file) {
+    if (isCancelled()) {
+      return;
+    }
+    if (file.local.isDownloadingActive || file.remote.isUploadingActive) {
+      float progress = TD.getFileProgress(file);
+      cacheProgress(progress);
+      GifBridge.instance().dispatchProgress(this.file, progress);
+    }
+    if (TD.isFileLoaded(file)) {
+      onLoad(file);
+    } else {
+      decodingPath = null;
     }
   }
 
@@ -237,22 +276,35 @@ public class GifActor implements GifState.Callback, TGPlayerController.TrackChan
     synchronized (this) {
       flags &= ~FLAG_LOADING_FILE;
     }
+    if (!isCancelled()) {
+      setHoldsTdlib(this.file.isKeyOfInstance());
+    }
 
     TdApi.File localFile = this.file.getFile();
     Td.copyTo(file, localFile);
 
-    if ((flags & FLAG_CANCELLED) == 0) {
-      thread.startDecoding(this, file.local.path);
+    if ((flags & FLAG_CANCELLED) == 0 && !file.local.path.equals(decodingPath)) {
+      boolean restart = decodingStarts != 0;
+      if (restart) {
+        synchronized (this) {
+          synchronized (gifLock) {
+            gif = null;
+          }
+        }
+      }
+      decodingPath = file.local.path;
+      decodingStarts++;
+      thread.startDecoding(this, decodingPath, decodingStarts);
     }
   }
 
   // TG thread
   // CancelDownloadFile or DownloadFile
 
-  private void dispatchFileLoaded () {
+  private void dispatchFileLoaded (TdApi.File file) {
     GifBridge.instance().getBaseThread().post(() -> {
       if (!isCancelled()) {
-        onLoad(file.getFile());
+        onLoad(file);
       }
     }, 0);
   }
@@ -295,6 +347,10 @@ public class GifActor implements GifState.Callback, TGPlayerController.TrackChan
   private final Object nativeSync = new Object();
 
   private void destroyDecoder () {
+    destroyDecoder(false);
+  }
+
+  private void destroyDecoder (boolean restart) {
     if (nativePtr != 0) {
       if (isLottie) {
         final boolean deleteLottieCacheFile;
@@ -304,12 +360,17 @@ public class GifActor implements GifState.Callback, TGPlayerController.TrackChan
           nativePtr = 0;
         }
         if (lottieCacheFile != null) {
-          LottieCache.instance().checkFile(file,
-            lottieCacheFile,
-            deleteLottieCacheFile || file.isOneTimeCache(),
-            lottieCacheFileSize,
-            file.getFitzpatrickType()
-          );
+          if (!restart) {
+            LottieCache.instance().checkFile(file,
+              lottieCacheFile,
+              deleteLottieCacheFile || file.isOneTimeCache(),
+              lottieCacheFileSize,
+              file.getFitzpatrickType()
+            );
+          } else if (deleteLottieCacheFile || file.isOneTimeCache()) {
+            // At once, as the next decoder makes it again at the same path
+            lottieCacheFile.delete();
+          }
         }
       } else {
         N.destroyDecoder(nativePtr);
@@ -319,11 +380,18 @@ public class GifActor implements GifState.Callback, TGPlayerController.TrackChan
   }
 
   // Decoder thread
-  public void startDecoding (String path) {
+  public void startDecoding (String path, int start) {
     synchronized (this) {
       if (isCancelled()) {
         return;
       }
+    }
+    if (start > 1) {
+      destroyDecoder(true);
+      lottieCacheState = LOTTIE_CACHE_NONE;
+    }
+    if (nativePtr != 0) {
+      throw new IllegalStateException();
     }
     int width, height;
     boolean error;
@@ -406,7 +474,13 @@ public class GifActor implements GifState.Callback, TGPlayerController.TrackChan
     if (isPlayingRoundVideo) {
       lastTimeStamp = 0;
     }
-    GifBridge.instance().onGifLoaded(file, gif);
+    GifBridge.instance().getBaseThread().post(() -> {
+      if (start == decodingStarts) {
+        GifBridge.instance().onGifLoaded(file, gif);
+      } else {
+        gif.recycle();
+      }
+    }, 0);
   }
 
   private volatile long lastTimeStamp;
@@ -577,7 +651,8 @@ public class GifActor implements GifState.Callback, TGPlayerController.TrackChan
                 LottieCache.instance().thread(file.getOptimizationMode()).post(() -> {
                   int newStatus;
                   synchronized (nativeSync) {
-                    if (nativePtr == 0)
+                    // Not for the next decoder of a restart, which comes with its own frames
+                    if (nativePtr == 0 || this.gif != gif)
                       return;
                     // long elapsed = SystemClock.uptimeMillis();
                     newStatus = N.createLottieCache(nativePtr, lottieCacheFile.getPath(),
@@ -589,7 +664,7 @@ public class GifActor implements GifState.Callback, TGPlayerController.TrackChan
                     lottieCacheState = LOTTIE_CACHE_CREATED;
                     if (free.no != nextFrameNo) {
                       synchronized (nativeSync) {
-                        if (nativePtr == 0)
+                        if (nativePtr == 0 || this.gif != gif)
                           return;
                         N.getLottieFrame(nativePtr, free.bitmap, free.no = (long) (lastFrameNo = nextFrameNo));
                       }

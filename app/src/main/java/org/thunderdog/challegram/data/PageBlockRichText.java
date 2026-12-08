@@ -555,7 +555,7 @@ public class PageBlockRichText extends PageBlock implements Destroyable {
       if (subtitle != null) {
         subtitle.prepare(textMaxWidth);
       }
-      this.isFullyRtl = articleRtl || text.isFullyRtl();
+      this.isFullyRtl = articleRtl || (text != null && text.isFullyRtl());
       return this.text.getHeight() + getContentTop() + getTextPaddingBottom();
     }
     return 0;

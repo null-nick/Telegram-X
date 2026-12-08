@@ -17,12 +17,17 @@
 #include <jni_utils.h>
 #include <SyntaxHighlighter.h>
 #include <iterator>
+#include <map>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
+
+#define ZLIB_CONST
+#include <zlib.h>
 
 #include "bridge.h"
 
-// Grammars of libprisma, included into the library as they are
 __asm__(
   "  .pushsection .rodata\n"
   "  .global prisma_grammars\n"
@@ -140,23 +145,120 @@ static void addRanges (
   }
 }
 
-static const SyntaxHighlighter &getHighlighter () {
-  // Grammars are parsed once, by the first thread that needs them
-  static const SyntaxHighlighter highlighter {
-    std::string(prisma_grammars, prisma_grammars_end - prisma_grammars)
-  };
-  return highlighter;
-}
-
-static std::string languageOf (JNIEnv *env, jstring jlanguage) {
-  // Names of languages in grammars are in lower case, and entities may have any case
-  std::string language = jni::from_jstring(env, jlanguage);
-  for (char &c : language) {
+static std::string toLowerCase (std::string text) {
+  for (char &c : text) {
     if (c >= 'A' && c <= 'Z') {
       c = (char) (c - 'A' + 'a');
     }
   }
+  return text;
+}
+
+static std::string inflateGrammars () {
+  std::string grammars;
+  z_stream stream {};
+  if (inflateInit(&stream) != Z_OK) {
+    return grammars;
+  }
+  stream.next_in = (const Bytef *) prisma_grammars;
+  stream.avail_in = (uInt) (prisma_grammars_end - prisma_grammars);
+  char chunk[64 * 1024];
+  int result;
+  do {
+    stream.next_out = (Bytef *) chunk;
+    stream.avail_out = sizeof(chunk);
+    result = inflate(&stream, Z_NO_FLUSH);
+    grammars.append(chunk, sizeof(chunk) - stream.avail_out);
+  } while (result == Z_OK);
+  inflateEnd(&stream);
+  if (result != Z_STREAM_END) {
+    grammars.clear();
+  }
+  return grammars;
+}
+
+static const SyntaxHighlighter &getHighlighter () {
+  // Grammars are parsed once, by the first thread that needs them
+  static const SyntaxHighlighter highlighter {
+    inflateGrammars()
+  };
+  return highlighter;
+}
+
+static const std::map<std::string, std::string> &getLanguagesByTitle () {
+  // A field cut at its first space keeps only that word, e.g. "Apache" of "Apache Configuration"
+  static const std::map<std::string, std::string> languages = [] {
+    std::map<std::string, std::string> languages, firstWords;
+    std::set<std::string> sharedFirstWords;
+    for (const auto &group : getHighlighter().languageGroups()) {
+      const std::string title = toLowerCase(group.name);
+      languages.emplace(title, group.id);
+      const size_t space = title.find(' ');
+      if (space != std::string::npos) {
+        const auto added = firstWords.emplace(title.substr(0, space), group.id);
+        if (!added.second && added.first->second != group.id) {
+          sharedFirstWords.insert(added.first->first);
+        }
+      }
+    }
+    for (const auto &firstWord : firstWords) {
+      if (sharedFirstWords.count(firstWord.first) == 0) {
+        languages.emplace(firstWord);
+      }
+    }
+    return languages;
+  }();
+  return languages;
+}
+
+// Names in use besides those of the grammars, and the grammars they name
+static const std::pair<const char *, const char *> otherNames[] = {
+  {"fif", "fift"},
+  {"tl-b", "tlb"}
+};
+
+static std::string languageOf (JNIEnv *env, jstring jlanguage) {
+  // Names of languages in grammars are in lower case, and entities may have any case
+  const std::string field = jni::from_jstring(env, jlanguage);
+  const char *spaces = " \t\n\r\f\v";
+  const size_t start = field.find_first_not_of(spaces);
+  if (start == std::string::npos) {
+    return std::string();
+  }
+  const size_t end = field.find_last_not_of(spaces) + 1;
+  const std::string language = toLowerCase(field.substr(start, end - start));
+  if (getHighlighter().languageName(language) != language) {
+    return language;
+  }
+  const auto &languagesByTitle = getLanguagesByTitle();
+  const auto found = languagesByTitle.find(language);
+  if (found != languagesByTitle.end()) {
+    return found->second;
+  }
+  for (const auto &name : otherNames) {
+    if (language == name.first) {
+      return name.second;
+    }
+  }
   return language;
+}
+
+static std::string grammarOf (const std::string &language) {
+  static const std::map<std::string, std::string> grammars = {
+    {"delphi", "objectpascal"},
+    {"patch", "diff"},
+    {"pl/pgsql", "sql"},
+    {"postcss", "css"},
+    {"raml", "yaml"},
+    {"starlark", "python"},
+    {"swiftui", "swift"},
+    {"tcsh", "bash"},
+    {"terraform", "hcl"},
+    {"thymeleaf", "html"},
+    {"vbscript", "visual-basic"}
+  };
+  const auto found = grammars.find(language);
+  return found != grammars.end() ? found->second : language;
 }
 
 JNI_FUNC(jstring, getLanguageName, jstring jlanguage) {
@@ -164,13 +266,20 @@ JNI_FUNC(jstring, getLanguageName, jstring jlanguage) {
   if (language.empty()) {
     return nullptr;
   }
+  // TON's name of it, the grammar's title is "TypeLanguage-Binary"
+  if (language == "tlb") {
+    return jni::to_jstring(env, "TL-B");
+  }
+  if (language == "typelanguage" || language == "tl") {
+    return jni::to_jstring(env, "TL");
+  }
   const std::string name = getHighlighter().languageName(language);
   return name == language ? nullptr : jni::to_jstring(env, name);
 }
 
 JNI_FUNC(jintArray, highlightCode, jstring jcode, jstring jlanguage) {
   const std::string code = jni::from_jstring(env, jcode);
-  const std::string language = languageOf(env, jlanguage);
+  const std::string language = grammarOf(languageOf(env, jlanguage));
   if (code.empty() || language.empty()) {
     return nullptr;
   }
@@ -185,6 +294,44 @@ JNI_FUNC(jintArray, highlightCode, jstring jcode, jstring jlanguage) {
   jintArray result = env->NewIntArray((jsize) ranges.size());
   if (result != nullptr) {
     env->SetIntArrayRegion(result, 0, (jsize) ranges.size(), ranges.data());
+  }
+  return result;
+}
+
+JNI_FUNC(jobjectArray, getCodeLanguages) {
+  // The id, the name and the other names separated by commas of each language, one after another
+  const std::vector<LanguageGroup> groups = getHighlighter().languageGroups();
+  jobjectArray result = env->NewObjectArray(
+    (jsize) (groups.size() * 3),
+    jni_class::String(env),
+    nullptr
+  );
+  if (result == nullptr) {
+    return nullptr;
+  }
+  jsize index = 0;
+  for (const auto &group : groups) {
+    std::string aliases;
+    for (const auto &alias : group.aliases) {
+      if (!aliases.empty()) {
+        aliases += ',';
+      }
+      aliases += alias;
+    }
+    for (const auto &name : otherNames) {
+      if (group.id == name.second) {
+        if (!aliases.empty()) {
+          aliases += ',';
+        }
+        aliases += name.first;
+      }
+    }
+    const std::string *values[] = {&group.id, &group.name, &aliases};
+    for (const std::string *value : values) {
+      jstring jValue = jni::to_jstring(env, *value);
+      env->SetObjectArrayElement(result, index++, jValue);
+      env->DeleteLocalRef(jValue);
+    }
   }
   return result;
 }
