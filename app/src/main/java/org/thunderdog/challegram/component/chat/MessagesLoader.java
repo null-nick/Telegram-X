@@ -1699,6 +1699,7 @@ public class MessagesLoader implements Client.ResultHandler {
     }
 
     int totalCount = items.size();
+    TdApi.InputTextQuote highlightQuote = null;
 
     if (scrollItemIndex != -1) {
       scrollItemIndex = items.size() - scrollItemIndex;
@@ -1719,7 +1720,8 @@ public class MessagesLoader implements Client.ResultHandler {
         case MessagesManager.HIGHLIGHT_MODE_NORMAL:
         case MessagesManager.HIGHLIGHT_MODE_NORMAL_NEXT: {
           scrollItem.highlight(false);
-          scrollItem.highlightQuote(scrollHighlightQuote);
+          // The quote highlight starts an animator, which needs the UI thread
+          highlightQuote = scrollHighlightQuote;
           break;
         }
         case MessagesManager.HIGHLIGHT_MODE_UNREAD:
@@ -1839,6 +1841,7 @@ public class MessagesLoader implements Client.ResultHandler {
     }
     final int scrollItemIndexFinal = scrollItemIndex;
     final TGMessage scrollItemView = scrollItem;
+    final TdApi.InputTextQuote highlightQuoteFinal = highlightQuote;
     boolean unreadFoundFinal = unreadFound;
 
     UI.post(() -> {
@@ -1872,6 +1875,9 @@ public class MessagesLoader implements Client.ResultHandler {
       final int chunkSize = scrollItemIndexFinal == -1 ? CHUNK_SIZE_SMALL : CHUNK_SIZE_SEARCH;
       boolean willTryAgain = (loadingMode == MODE_INITIAL || loadingMode == MODE_REPEAT_INITIAL) && items.size() < chunkSize && items.size() > 0;
       manager.displayMessages(items, loadingMode, scrollPosition, scrollItemView, scrollMessageId, scrollHighlightMode, willTryAgain && loadingLocal, canLoadTop);
+      if (highlightQuoteFinal != null) {
+        scrollItemView.highlightQuote(highlightQuoteFinal);
+      }
 
       synchronized (lock) {
         isLoading = false;
