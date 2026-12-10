@@ -895,7 +895,15 @@ public class TGCallService extends Service implements
       am.setMode(AudioManager.MODE_IN_COMMUNICATION);
       amChangeCounter++;
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-
+        // Since Android 12 a call stays on the earpiece until a Bluetooth headset
+        // is selected explicitly, unlike startBluetoothSco on older versions
+        notifyAudioSettingsChanged();
+        CallSettings settings = getCallSettings();
+        if (isBtHeadsetConnected &&
+          settings != null &&
+          settings.getSpeakerMode() == CallSettings.SPEAKER_MODE_EARPIECE) {
+          settings.setSpeakerMode(CallSettings.SPEAKER_MODE_BLUETOOTH);
+        }
       } else {
         am.setSpeakerphoneOn(false);
       }
