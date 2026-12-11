@@ -16,6 +16,7 @@ package org.thunderdog.challegram.telegram;
 
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.os.SystemClock;
 import android.util.SparseIntArray;
 
 import androidx.annotation.IntDef;
@@ -595,9 +596,6 @@ public class TdlibFilesManager implements GlobalConnectionListener {
   }
 
   private TdApi.DownloadFile downloadFile (int fileId, int priority, long offset, long limit, boolean synchronous) {
-    if (Log.isEnabled(Log.TAG_TDLIB_FILES)) {
-      Log.i(Log.TAG_TDLIB_FILES, "downloadFile:%d priority:%d offset:%d limit:%d synchro:%b", fileId, priority, offset, limit, synchronous);
-    }
     if (BuildConfig.DEBUG) {
       Log.v("downloadFile#%d priority:%d offset:%d limit:%d synchro:%b", fileId, priority, offset, limit, synchronous);
     }
@@ -666,10 +664,7 @@ public class TdlibFilesManager implements GlobalConnectionListener {
           activeDownloadReferences.removeAt(index);
           checkTdlibReference();
           if (operation.cancelOnRemoval) {
-            if (BuildConfig.DEBUG) {
-              Log.w("downloadFile#%d cancel", file.id);
-            }
-            tdlib.send(new TdApi.CancelDownloadFile(file.id, false), tdlib.typedOkHandler());
+            cancelDownload(file.id, false);
           }
         }
       }
@@ -784,16 +779,27 @@ public class TdlibFilesManager implements GlobalConnectionListener {
   private void cancelDownloadOrUploadFileInternal (int fileId, int pendingOperation, boolean weak) {
     switch (pendingOperation) {
       case OPERATION_DOWNLOAD: {
-        if (Log.isEnabled(Log.TAG_TDLIB_FILES)) {
-          Log.i(Log.TAG_TDLIB_FILES, "cancelDownloadFile id=%d", fileId);
-        }
-        if (BuildConfig.DEBUG) {
-          Log.w("downloadFile#%d cancel", fileId);
-        }
-        tdlib.send(new TdApi.CancelDownloadFile(fileId, weak), tdlib.typedOkHandler());
+        cancelDownload(fileId, weak);
         break;
       }
     }
+  }
+
+  private void cancelDownload (int fileId, boolean weak) {
+    if (Log.needLog(Log.TAG_TDLIB_FILES, Log.LEVEL_INFO)) {
+      Log.i(
+        Log.TAG_TDLIB_FILES,
+        "cancelDownload tMs=%d account=%d file=%d weak=%b",
+        SystemClock.elapsedRealtime(),
+        tdlib.id(),
+        fileId,
+        weak
+      );
+    }
+    if (BuildConfig.DEBUG) {
+      Log.w("downloadFile#%d cancel", fileId);
+    }
+    tdlib.send(new TdApi.CancelDownloadFile(fileId, weak), tdlib.typedOkHandler());
   }
 
   private void removePendingOperation (int fileId) {

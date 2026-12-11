@@ -23,6 +23,7 @@ import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
@@ -95,7 +96,7 @@ public class FileProgressComponent implements TdlibFilesManager.FileListener, Fa
           break;
         }
         case CHANGE_CURRENT_STATE: {
-          ((FileProgressComponent) msg.obj).setCurrentState(msg.arg1, true);
+          ((FileProgressComponent) msg.obj).applyTransferState(msg.arg2, msg.arg1, true);
           break;
         }
         case SET_PROGRESS: {
@@ -786,6 +787,7 @@ public class FileProgressComponent implements TdlibFilesManager.FileListener, Fa
     switch (currentState) {
       case TdlibFilesManager.STATE_PAUSED: {
         if (file != null) {
+          logTransferEvent(file.id, "tap");
           tdlib.files().downloadFile(file);
           return true;
         }
@@ -1035,6 +1037,34 @@ public class FileProgressComponent implements TdlibFilesManager.FileListener, Fa
   }
 
   private @TdlibFilesManager.FileDownloadState int currentState;
+
+  private void logTransferEvent (int fileId, String event) {
+    if (Log.needLog(Log.TAG_TDLIB_FILES, Log.LEVEL_INFO)) {
+      Log.i(
+        Log.TAG_TDLIB_FILES,
+        "fileUi tMs=%d account=%d file=%d event=%s bound=%b",
+        SystemClock.elapsedRealtime(),
+        tdlib.id(),
+        fileId,
+        event,
+        file != null && file.id == fileId
+      );
+    }
+  }
+
+  private void applyTransferState (
+    int fileId,
+    @TdlibFilesManager.FileDownloadState int state,
+    boolean animated
+  ) {
+    logTransferEvent(fileId, switch (state) {
+      case TdlibFilesManager.STATE_IN_PROGRESS -> "loading";
+      case TdlibFilesManager.STATE_DOWNLOADED_OR_UPLOADED -> "complete";
+      case TdlibFilesManager.STATE_FAILED -> "failed";
+      default -> "paused";
+    });
+    setCurrentState(state, animated);
+  }
 
   public void setCurrentState (@TdlibFilesManager.FileDownloadState int state, boolean animated) {
     boolean needResetFile = false;
@@ -1674,9 +1704,9 @@ public class FileProgressComponent implements TdlibFilesManager.FileListener, Fa
       Td.copyTo(downloadedFile, file);
     }
     if (isUI) {
-      setCurrentState(state, shouldAnimate());
+      applyTransferState(fileId, state, shouldAnimate());
     } else {
-      handler.sendMessage(Message.obtain(handler, CHANGE_CURRENT_STATE, state, 0, this));
+      handler.sendMessage(Message.obtain(handler, CHANGE_CURRENT_STATE, state, fileId, this));
     }
   }
 

@@ -1870,6 +1870,42 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     send(client(), function, handler);
   }
 
+  public void send (TdApi.DownloadFile request, ResultHandler<TdApi.File> handler) {
+    if (!Log.needLog(Log.TAG_TDLIB_FILES, Log.LEVEL_INFO)) {
+      send(client(), request, handler);
+      return;
+    }
+    long startMs = SystemClock.elapsedRealtime();
+    Log.i(
+      Log.TAG_TDLIB_FILES,
+      "download tMs=%d account=%d file=%d priority=%d offset=%d limit=%d sync=%b connected=%b",
+      startMs,
+      accountId,
+      request.fileId,
+      request.priority,
+      request.offset,
+      request.limit,
+      request.synchronous,
+      isConnected()
+    );
+    send(client(), request, (file, error) -> {
+      if (error != null) {
+        Log.i(
+          Log.TAG_TDLIB_FILES,
+          "downloadError tMs=%d account=%d file=%d requestMs=%d code=%d",
+          SystemClock.elapsedRealtime(),
+          accountId,
+          request.fileId,
+          startMs,
+          error.code
+        );
+      } else {
+        logFileTransfer(file, startMs);
+      }
+      handler.onResult(file, error);
+    });
+  }
+
   public <T extends TdApi.Object> void sendAll (TdApi.Function<T>[] functions, @NonNull ResultHandler<T> handler, @Nullable Runnable after) {
     sendAll(functions, ResultHandler.toTdlibHandler(handler), after);
   }
@@ -9545,6 +9581,30 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
 
   // Updates: FILES
 
+  private void logFileTransfer (TdApi.File file, long requestMs) {
+    if (Log.needLog(Log.TAG_TDLIB_FILES, Log.LEVEL_INFO)) {
+      Log.i(
+        Log.TAG_TDLIB_FILES,
+        "%s tMs=%d account=%d file=%d requestMs=%d size=%d expected=%d offset=%d prefix=%d downloaded=%d downloading=%b complete=%b uploaded=%d uploading=%b uploadComplete=%b",
+        requestMs != 0 ? "downloadResult" : "updateFile",
+        SystemClock.elapsedRealtime(),
+        accountId,
+        file.id,
+        requestMs,
+        file.size,
+        file.expectedSize,
+        file.local.downloadOffset,
+        file.local.downloadedPrefixSize,
+        file.local.downloadedSize,
+        file.local.isDownloadingActive,
+        file.local.isDownloadingCompleted,
+        file.remote.uploadedSize,
+        file.remote.isUploadingActive,
+        file.remote.isUploadingCompleted
+      );
+    }
+  }
+
   private void updateFile (TdApi.UpdateFile update) {
     listeners.updateFile(update);
 
@@ -10984,9 +11044,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       // Files
       case TdApi.UpdateFile.CONSTRUCTOR: {
         TdApi.UpdateFile updateFile = (TdApi.UpdateFile) update;
-        if (Log.isEnabled(Log.TAG_TDLIB_FILES)) {
-          Log.i(Log.TAG_TDLIB_FILES, "updateFile id=%d size=%d expectedSize=%d remote=%s local=%s", updateFile.file.id, updateFile.file.size, updateFile.file.expectedSize, updateFile.file.remote.toString(), updateFile.file.local.toString());
-        }
+        logFileTransfer(updateFile.file, 0);
         updateFile(updateFile);
         break;
       }
