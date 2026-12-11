@@ -239,8 +239,16 @@ public class WatchDog {
     lastRouteExtra = networkInfo.getExtraInfo();
     lastRouteAvailable = networkInfo.isAvailable();
     lastRouteType = networkInfo.getType();
-    if (Log.isEnabled(Log.TAG_NETWORK_STATE)) {
-      Log.i(Log.TAG_NETWORK_STATE, "saveConnectionRouteInfo: %s", networkInfo);
+    if (Log.needLog(Log.TAG_NETWORK_STATE, Log.LEVEL_INFO)) {
+      Log.i(
+        Log.TAG_NETWORK_STATE,
+        "route tMs=%d type=%d state=%s available=%b dataSaver=%b",
+        SystemClock.elapsedRealtime(),
+        lastRouteType,
+        lastRouteState,
+        lastRouteAvailable,
+        systemDataSaverEnabled
+      );
     }
   }
 
@@ -260,13 +268,27 @@ public class WatchDog {
   private void saveRoute (ConnectivityManager manager, Object rawNetwork) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && manager != null && rawNetwork != null) {
       android.net.Network network = (android.net.Network) rawNetwork;
-      if (Log.isEnabled(Log.TAG_NETWORK_STATE)) {
+      if (Log.needLog(Log.TAG_NETWORK_STATE, Log.LEVEL_INFO)) {
         // try/catch for https://issuetracker.google.com/issues/175055271?pli=1
         try {
           android.net.NetworkCapabilities capabilities = manager.getNetworkCapabilities(network);
-          Log.i(Log.TAG_NETWORK_STATE, "saveRoute, network: %s, capabilities: %s", network, capabilities);
+          if (capabilities != null) {
+            Boolean validated = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+              validated = capabilities.hasCapability(
+                android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED
+              );
+            }
+            Log.i(
+              Log.TAG_NETWORK_STATE,
+              "route changed=%b vpn=%b validated=%s",
+              hasRouteChanged(manager, network),
+              capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN),
+              validated
+            );
+          }
         } catch (Throwable t) {
-          Log.i(Log.TAG_NETWORK_STATE, "Unable to get network capabilities: %s", t, network);
+          Log.i(Log.TAG_NETWORK_STATE, "Unable to get network capabilities: %s", t.getClass());
         }
       }
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -469,8 +491,15 @@ public class WatchDog {
     } else {
       networkType = new TdApi.NetworkTypeNone();
     }
-    if (Log.isEnabled(Log.TAG_NETWORK_STATE)) {
-      Log.i(Log.TAG_NETWORK_STATE, "setConnectionType, networkType: %s", networkType.getClass().getName());
+    if (Log.needLog(Log.TAG_NETWORK_STATE, Log.LEVEL_INFO)) {
+      Log.i(
+        Log.TAG_NETWORK_STATE,
+        "setConnectionType tMs=%d network=%s background=%b online=%b",
+        SystemClock.elapsedRealtime(),
+        networkType.getClass().getSimpleName(),
+        inBackground,
+        this.isOnline
+      );
     }
     context.setNetworkType(networkType);
   }

@@ -9592,6 +9592,34 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
 
   // Updates: CONFIG
 
+  void logConnectionState (String event, @ConnectionState int state) {
+    if (!Log.needLog(Log.TAG_NETWORK_STATE, Log.LEVEL_INFO)) {
+      return;
+    }
+    String name = switch (state) {
+      case ConnectionState.CONNECTED -> "connected";
+      case ConnectionState.CONNECTING -> "connecting";
+      case ConnectionState.CONNECTING_TO_PROXY -> "connectingToProxy";
+      case ConnectionState.UPDATING -> "updating";
+      case ConnectionState.WAITING_FOR_NETWORK -> "waitingForNetwork";
+      default -> "unknown";
+    };
+    TdApi.NetworkType network = networkType;
+    Log.i(
+      Log.TAG_NETWORK_STATE,
+      "connection tMs=%d account=%d event=%s state=%s attemptMs=%d foreground=%b network=%s withheld=%b proxy=%b",
+      SystemClock.elapsedRealtime(),
+      accountId,
+      event,
+      name,
+      timeSinceFirstConnectionAttemptMs(),
+      UI.isResumed(),
+      network != null ? network.getClass().getSimpleName() : "unknown",
+      isNetworkWithheld,
+      effectiveProxyId > Settings.PROXY_ID_NONE
+    );
+  }
+
   @TdlibThread
   private void updateConnectionState (TdApi.UpdateConnectionState update) {
     final int state;
@@ -9619,6 +9647,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     if (this.connectionState != state) {
       int prevState = this.connectionState;
       this.connectionState = state;
+      logConnectionState("tdlib", state);
       boolean wasConnected =
         prevState == ConnectionState.CONNECTED || prevState == ConnectionState.UPDATING;
       if (wasConnected != isConnectedOrUpdating()) {

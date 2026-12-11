@@ -535,6 +535,13 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
   @Override
   @UiThread
   public void onUiStateChanged (int newState) {
+    if ((newState == UI.State.RESUMED || newState == UI.State.PAUSED) && currentAccount != null) {
+      Tdlib tdlib = currentAccount.tdlib;
+      if (tdlib != null) {
+        String event = newState == UI.State.RESUMED ? "resume" : "pause";
+        tdlib.logConnectionState(event, tdlib.connectionState());
+      }
+    }
     if (newState == UI.State.PAUSED) {
       // The process may be killed in background before TDLib leaves the proxy
       for (TdlibAccount account : accounts) {
@@ -825,6 +832,7 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
   private void handleUiMessage (Message msg) {
     switch (msg.what) {
       case ACTION_DISPATCH_NETWORK_STATE:
+        ((Tdlib) msg.obj).logConnectionState("ui", msg.arg2);
         global().notifyConnectionStateChanged((Tdlib) msg.obj, msg.arg2, currentAccount.id == msg.arg1);
         break;
       case ACTION_DISPATCH_NETWORK_DISPLAY_STATUS_CHANGED:
