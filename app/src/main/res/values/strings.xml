@@ -3558,6 +3558,14 @@
   <string name="UnifiedPushUnavailablePlay">UnifiedPush isn\'t available on this build when Google Play services are active.</string>
   <string name="UnifiedPushDistributorMissing">Notifications won\'t arrive until you install or select a UnifiedPush distributor.</string>
   <string name="UnifiedPushActive">Receiving notifications via %1$s</string>
+  <string name="UnifiedPushBatterySettings">Open battery optimization settings</string>
+  <string name="UnifiedPushBatteryOptimized">Optimized</string>
+  <string name="UnifiedPushBatteryExempt">Not optimized</string>
+  <string name="UnifiedPushBatteryRestricted">Background activity restricted</string>
+  <string name="UnifiedPushBatteryUnknown">Status unavailable</string>
+  <string name="format_UnifiedPushBatteryStatus">%1$s — %2$s\n%3$s — %4$s</string>
+  <string name="format_UnifiedPushBatteryWarning">%1$s\n\nBattery restrictions may delay notifications. For faster delivery, allow unrestricted battery use for both apps.</string>
+  <string name="UnifiedPushBatteryManual">Open Android Settings, search for battery optimization and check both apps.</string>
 
   <string name="TdlibLogs">TDLib Logs</string>
   <string name="TdlibLogsWarning">**Warning:** TDLib Logs may contain **private data**.\n\nDo not share them with anyone, unless you know what you are doing.</string>

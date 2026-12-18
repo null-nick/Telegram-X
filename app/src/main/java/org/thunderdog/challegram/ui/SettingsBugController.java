@@ -16,7 +16,9 @@ package org.thunderdog.challegram.ui;
 
 import android.annotation.SuppressLint;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -243,6 +245,14 @@ public class SettingsBugController extends RecyclerViewController<SettingsBugCon
   }
 
   private final long[] logSize = new long[2];
+
+  @Override
+  public void onActivityResume () {
+    super.onActivityResume();
+    if (adapter != null && section == Section.EXPERIMENTS && isFocused()) {
+      refreshUnifiedPushRows();
+    }
+  }
 
   private Runnable scheduledCheck;
 
@@ -1396,6 +1406,14 @@ public class SettingsBugController extends RecyclerViewController<SettingsBugCon
       handleUnifiedPushToggle();
     } else if (viewId == R.id.btn_unifiedPushDistributor) {
       showUnifiedPushDistributorDialog();
+    } else if (viewId == R.id.btn_unifiedPushBattery) {
+      try {
+        context().startActivity(new Intent(
+          android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
+        ));
+      } catch (ActivityNotFoundException | SecurityException e) {
+        UI.showToast(R.string.UnifiedPushBatteryManual, Toast.LENGTH_LONG);
+      }
     } else if (viewId == R.id.btn_tdlib) {
       openTdlibLogs(testerLevel, crash);
     } else if (viewId == R.id.btn_pushService) {
@@ -1726,6 +1744,8 @@ public class SettingsBugController extends RecyclerViewController<SettingsBugCon
         adapter.removeItemById(R.id.sep_unifiedPushDistributor);
         adapter.removeItemById(R.id.btn_unifiedPushDistributor);
         adapter.removeItemById(R.id.btn_unifiedPushDistributorInfo);
+        adapter.removeItemById(R.id.btn_unifiedPushBattery);
+        adapter.removeItemById(R.id.unifiedPushBatteryInfo);
       }
       return;
     }
@@ -1752,8 +1772,57 @@ public class SettingsBugController extends RecyclerViewController<SettingsBugCon
       );
     } else {
       adapter.getItem(index).setStringValue(label);
-      adapter.getItem(index + 1).setStringValue(info);
+      adapter.getItem(index + 1).setString(info);
       adapter.notifyItemRangeChanged(index, 2);
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+      refreshBatterySettings(state);
+    }
+  }
+
+  private static String batteryLabel (UnifiedPushHelper.BatteryStatus status) {
+    return Lang.getString(switch (status) {
+      case EXEMPT -> R.string.UnifiedPushBatteryExempt;
+      case OPTIMIZED -> R.string.UnifiedPushBatteryOptimized;
+      case RESTRICTED -> R.string.UnifiedPushBatteryRestricted;
+      case UNKNOWN -> R.string.UnifiedPushBatteryUnknown;
+    });
+  }
+
+  private void refreshBatterySettings (UnifiedPushHelper.UnifiedPushState state) {
+    UnifiedPushHelper helper = UnifiedPushHelper.INSTANCE;
+    UnifiedPushHelper.BatteryStatus app =
+      helper.batteryStatus(context(), context().getPackageName());
+    UnifiedPushHelper.BatteryStatus distributor =
+      helper.batteryStatus(context(), state.getDistributorPackage());
+    String summary = Lang.getString(
+      R.string.format_UnifiedPushBatteryStatus,
+      Lang.getString(R.string.AppName),
+      batteryLabel(app),
+      state.getDistributorName() != null ?
+        state.getDistributorName() : Lang.getString(R.string.UnifiedPushDistributor),
+      batteryLabel(distributor)
+    );
+    if (app == UnifiedPushHelper.BatteryStatus.OPTIMIZED ||
+        app == UnifiedPushHelper.BatteryStatus.RESTRICTED ||
+        distributor == UnifiedPushHelper.BatteryStatus.OPTIMIZED) {
+      summary = Lang.getString(R.string.format_UnifiedPushBatteryWarning, summary);
+    }
+    int index = adapter.indexOfViewById(R.id.unifiedPushBatteryInfo);
+    if (index == -1) {
+      adapter.addItems(
+        adapter.indexOfViewById(R.id.btn_unifiedPushDistributorInfo) + 1,
+        new ListItem(
+          ListItem.TYPE_SETTING,
+          R.id.btn_unifiedPushBattery,
+          0,
+          R.string.UnifiedPushBatterySettings
+        ).setTextColorId(ColorId.textNeutral),
+        new ListItem(ListItem.TYPE_DESCRIPTION_SMALL, R.id.unifiedPushBatteryInfo, 0, summary)
+      );
+    } else {
+      adapter.getItem(index).setString(summary);
+      adapter.notifyItemChanged(index);
     }
   }
 

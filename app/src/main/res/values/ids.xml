@@ -171,6 +171,8 @@
   <item type="id" name="btn_unifiedPushDistributor" />
   <item type="id" name="btn_unifiedPushDistributorInfo" />
   <item type="id" name="sep_unifiedPushDistributor" />
+  <item type="id" name="btn_unifiedPushBattery" />
+  <item type="id" name="unifiedPushBatteryInfo" />
 
   <item type="id" name="controller_2faSettings" />
   <item type="id" name="controller_intro" />

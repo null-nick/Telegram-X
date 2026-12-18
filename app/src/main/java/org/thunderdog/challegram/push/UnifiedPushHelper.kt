@@ -2,11 +2,14 @@ package org.thunderdog.challegram.push
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import org.drinkless.tdlib.TdApi
 import org.thunderdog.challegram.BaseApplication
 import org.thunderdog.challegram.Log
+import org.thunderdog.challegram.telegram.CallProblems
 import org.thunderdog.challegram.telegram.Tdlib
 import org.thunderdog.challegram.telegram.TdlibManager
 import org.thunderdog.challegram.telegram.TdlibSettingsManager
@@ -25,8 +28,36 @@ object UnifiedPushHelper {
 
   data class UnifiedPushState(
     val status: Status,
-    val distributorName: String? = null
+    val distributorName: String? = null,
+    val distributorPackage: String? = null
   )
+
+  enum class BatteryStatus {
+    OPTIMIZED,
+    EXEMPT,
+    RESTRICTED,
+    UNKNOWN
+  }
+
+  fun batteryStatus(context: Context, packageName: String?): BatteryStatus {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || packageName.isNullOrEmpty()) {
+      return BatteryStatus.UNKNOWN
+    }
+    return try {
+      // Android only exposes the background restriction of the calling app.
+      if (packageName == context.packageName && CallProblems.isBackgroundRestricted(context)) {
+        return BatteryStatus.RESTRICTED
+      }
+      val power = context.getSystemService(PowerManager::class.java) ?: return BatteryStatus.UNKNOWN
+      if (power.isIgnoringBatteryOptimizations(packageName)) {
+        BatteryStatus.EXEMPT
+      } else {
+        BatteryStatus.OPTIMIZED
+      }
+    } catch (_: SecurityException) {
+      BatteryStatus.UNKNOWN
+    }
+  }
 
   const val INSTANCE_ID = "default"
   private val main = Handler(Looper.getMainLooper())
@@ -53,7 +84,8 @@ object UnifiedPushHelper {
       )
     return UnifiedPushState(
       if (registered) Status.READY else Status.PENDING,
-      resolveDistributorName(context, distributor)
+      resolveDistributorName(context, distributor),
+      distributor
     )
   }
 
