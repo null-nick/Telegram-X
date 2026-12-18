@@ -249,6 +249,9 @@ public class SettingsBugController extends RecyclerViewController<SettingsBugCon
   @Override
   protected void onFocusStateChanged () {
     super.onFocusStateChanged();
+    if (section == Section.EXPERIMENTS && isFocused()) {
+      refreshUnifiedPushRows();
+    }
     if (section == Section.TDLIB) {
       if (isFocused()) {
         UI.post(new Runnable() {
@@ -508,10 +511,7 @@ public class SettingsBugController extends RecyclerViewController<SettingsBugCon
         } else if (itemId == R.id.btn_experiment) {
           view.getToggler().setRadioEnabled(Settings.instance().isExperimentEnabled(item.getLongValue()), isUpdate);
         } else if (itemId == R.id.btn_unifiedPushToggle) {
-          UnifiedPushHelper.UnifiedPushState state = getUnifiedPushState();
-          boolean enabled = Settings.instance().isUnifiedPushEnabled() && state.getStatus() != UnifiedPushHelper.Status.UNSUPPORTED;
-          view.getToggler().setRadioEnabled(enabled, isUpdate);
-          view.setEnabled(state.getStatus() != UnifiedPushHelper.Status.UNSUPPORTED);
+          view.getToggler().setRadioEnabled(Settings.instance().isUnifiedPushEnabled(), isUpdate);
         } else if (itemId == R.id.btn_secret_pushToken) {
           switch (tdlib.context().getTokenState()) {
             case TdlibManager.TokenState.ERROR:
@@ -784,23 +784,14 @@ public class SettingsBugController extends RecyclerViewController<SettingsBugCon
           items.add(new ListItem(ListItem.TYPE_DESCRIPTION, 0, 0, R.string.Experiment_ForceAltPushServiceInfo));
         }
 
-        UnifiedPushHelper.UnifiedPushState unifiedPushState = getUnifiedPushState();
-        if (unifiedPushState.getStatus() == UnifiedPushHelper.Status.UNSUPPORTED) {
-          items.add(new ListItem(ListItem.TYPE_SEPARATOR_FULL));
-          items.add(new ListItem(ListItem.TYPE_DESCRIPTION, 0, 0, R.string.UnifiedPushUnavailablePlay));
-        } else {
-          items.add(new ListItem(ListItem.TYPE_SEPARATOR_FULL));
-          items.add(new ListItem(ListItem.TYPE_RADIO_SETTING, R.id.btn_unifiedPushToggle, 0, R.string.UnifiedPushEnableTitle).setBoolValue(Settings.instance().isUnifiedPushEnabled()));
-          items.add(new ListItem(ListItem.TYPE_DESCRIPTION, 0, 0, R.string.UnifiedPushEnableDesc));
-          if (Settings.instance().isUnifiedPushEnabled()) {
-            items.add(new ListItem(ListItem.TYPE_SEPARATOR_FULL, R.id.sep_unifiedPushDistributor, 0, 0, false));
-            items.add(new ListItem(ListItem.TYPE_VALUED_SETTING_COMPACT, R.id.btn_unifiedPushDistributor, 0, R.string.UnifiedPushDistributor, false)
-              .setStringValue(getUnifiedPushDistributorLabel(unifiedPushState)));
-            items.add(new ListItem(ListItem.TYPE_DESCRIPTION_SMALL, R.id.btn_unifiedPushDistributorInfo, 0, getUnifiedPushDistributorInfo(unifiedPushState), false));
-          } else if (unifiedPushState.getStatus() == UnifiedPushHelper.Status.MISSING_DISTRIBUTOR) {
-            items.add(new ListItem(ListItem.TYPE_DESCRIPTION, 0, 0, R.string.UnifiedPushNoDistributor));
-          }
-        }
+        items.add(new ListItem(ListItem.TYPE_SEPARATOR_FULL));
+        items.add(new ListItem(
+          ListItem.TYPE_RADIO_SETTING,
+          R.id.btn_unifiedPushToggle,
+          0,
+          R.string.UnifiedPushEnableTitle
+        ).setBoolValue(Settings.instance().isUnifiedPushEnabled()));
+        items.add(new ListItem(ListItem.TYPE_DESCRIPTION, 0, 0, R.string.UnifiedPushEnableDesc));
 
         if (items.isEmpty()) {
           items.add(new ListItem(ListItem.TYPE_EMPTY, 0, 0, R.string.ExperimentalSettingsUnavailable));
@@ -1064,6 +1055,11 @@ public class SettingsBugController extends RecyclerViewController<SettingsBugCon
         }
         break;
       }
+      case Section.EXPERIMENTS: {
+        tdlib.context().global().addTokenStateListener(this);
+        refreshUnifiedPushRows();
+        break;
+      }
       case Section.PUSH: {
         tdlib.context().global().addTokenStateListener(this);
         Settings.instance().addPushStatsListener(this);
@@ -1077,7 +1073,11 @@ public class SettingsBugController extends RecyclerViewController<SettingsBugCon
   @Override
   public void onTokenStateChanged (int newState, @Nullable String error, @Nullable Throwable fullError) {
     runOnUiThreadOptional(() -> {
-      adapter.updateValuedSettingById(R.id.btn_secret_pushToken);
+      if (section == Section.EXPERIMENTS) {
+        refreshUnifiedPushRows();
+      } else {
+        adapter.updateValuedSettingById(R.id.btn_secret_pushToken);
+      }
     });
   }
 
@@ -1095,8 +1095,10 @@ public class SettingsBugController extends RecyclerViewController<SettingsBugCon
   public void destroy () {
     super.destroy();
     Log.removeOutputListener(this);
-    if (section == Section.PUSH) {
+    if (section == Section.PUSH || section == Section.EXPERIMENTS) {
       tdlib.context().global().removeTokenStateListener(this);
+    }
+    if (section == Section.PUSH) {
       Settings.instance().removePushStatsListener(this);
     }
   }
@@ -1355,7 +1357,7 @@ public class SettingsBugController extends RecyclerViewController<SettingsBugCon
       tdlib.notifications().onDropNotificationData(false);
       // case R.id.btn_ton:
     } else if (viewId == R.id.btn_unifiedPushToggle) {
-      handleUnifiedPushToggle((SettingView) v);
+      handleUnifiedPushToggle();
     } else if (viewId == R.id.btn_unifiedPushDistributor) {
       showUnifiedPushDistributorDialog();
     } else if (viewId == R.id.btn_tdlib) {
@@ -1658,87 +1660,83 @@ public class SettingsBugController extends RecyclerViewController<SettingsBugCon
   }
 
   private UnifiedPushHelper.UnifiedPushState getUnifiedPushState () {
-    return UnifiedPushHelper.INSTANCE.state(context());
+    return UnifiedPushHelper.INSTANCE.state(context(), tdlib);
   }
 
   private String getUnifiedPushDistributorLabel (UnifiedPushHelper.UnifiedPushState state) {
     return switch (state.getStatus()) {
-      case READY -> Lang.getString(R.string.UnifiedPushCurrent, state.getDistributorName() != null ? state.getDistributorName() : Lang.getString(R.string.UnifiedPushNotSelected));
+      case READY, PENDING ->
+        Lang.getString(R.string.UnifiedPushCurrent, state.getDistributorName());
       case MISSING_DISTRIBUTOR -> Lang.getString(R.string.UnifiedPushPickDistributor);
       case OFF -> Lang.getString(R.string.UnifiedPushDisabled);
-      case UNSUPPORTED -> Lang.getString(R.string.UnifiedPushUnavailablePlay);
     };
   }
 
   private String getUnifiedPushDistributorInfo (UnifiedPushHelper.UnifiedPushState state) {
     return switch (state.getStatus()) {
-      case READY -> Lang.getString(R.string.UnifiedPushActive, state.getDistributorName() != null ? state.getDistributorName() : Lang.getString(R.string.UnifiedPushNotSelected));
+      case READY -> Lang.getString(R.string.UnifiedPushActive, state.getDistributorName());
+      case PENDING -> Lang.getString(R.string.Initializing);
       case MISSING_DISTRIBUTOR -> Lang.getString(R.string.UnifiedPushDistributorMissing);
       case OFF -> Lang.getString(R.string.UnifiedPushDisabled);
-      case UNSUPPORTED -> Lang.getString(R.string.UnifiedPushUnavailablePlay);
     };
   }
 
   private void refreshUnifiedPushRows () {
     UnifiedPushHelper.UnifiedPushState state = getUnifiedPushState();
-    int idx = adapter.indexOfViewById(R.id.btn_unifiedPushDistributor);
-    if (idx != -1) {
-      ListItem item = adapter.getItem(idx);
-      if (item != null) {
-        item.setStringValue(getUnifiedPushDistributorLabel(state));
-        adapter.notifyItemChanged(idx);
-      }
-    }
-    int infoIdx = adapter.indexOfViewById(R.id.btn_unifiedPushDistributorInfo);
-    if (infoIdx != -1) {
-      ListItem item = adapter.getItem(infoIdx);
-      if (item != null) {
-        item.setStringValue(getUnifiedPushDistributorInfo(state));
-        adapter.notifyItemChanged(infoIdx);
-      }
-    }
     adapter.updateValuedSettingById(R.id.btn_unifiedPushToggle);
+    int index = adapter.indexOfViewById(R.id.btn_unifiedPushDistributor);
+    if (state.getStatus() == UnifiedPushHelper.Status.OFF) {
+      if (index != -1) {
+        adapter.removeItemById(R.id.sep_unifiedPushDistributor);
+        adapter.removeItemById(R.id.btn_unifiedPushDistributor);
+        adapter.removeItemById(R.id.btn_unifiedPushDistributorInfo);
+      }
+      return;
+    }
+    String label = getUnifiedPushDistributorLabel(state);
+    String info = getUnifiedPushDistributorInfo(state);
+    if (index == -1) {
+      adapter.addItems(
+        adapter.indexOfViewById(R.id.btn_unifiedPushToggle) + 2,
+        new ListItem(ListItem.TYPE_SEPARATOR_FULL, R.id.sep_unifiedPushDistributor, 0, 0, false),
+        new ListItem(
+          ListItem.TYPE_VALUED_SETTING_COMPACT,
+          R.id.btn_unifiedPushDistributor,
+          0,
+          R.string.UnifiedPushDistributor,
+          false
+        ).setStringValue(label),
+        new ListItem(
+          ListItem.TYPE_DESCRIPTION_SMALL,
+          R.id.btn_unifiedPushDistributorInfo,
+          0,
+          info,
+          false
+        )
+      );
+    } else {
+      adapter.getItem(index).setStringValue(label);
+      adapter.getItem(index + 1).setStringValue(info);
+      adapter.notifyItemRangeChanged(index, 2);
+    }
   }
 
-  private void handleUnifiedPushToggle (SettingView view) {
-    UnifiedPushHelper.UnifiedPushState state = getUnifiedPushState();
-    if (state.getStatus() == UnifiedPushHelper.Status.UNSUPPORTED) {
-      UI.showToast(Lang.getString(R.string.UnifiedPushUnavailablePlay), Toast.LENGTH_SHORT);
-      view.getToggler().setRadioEnabled(false, true);
-      return;
-    }
-    boolean enable = !Settings.instance().isUnifiedPushEnabled();
-    if (enable && UnifiedPushHelper.INSTANCE.availableDistributors(context()).isEmpty()) {
-      UI.showToast(Lang.getString(R.string.UnifiedPushNoDistributor), Toast.LENGTH_SHORT);
-      view.getToggler().setRadioEnabled(false, true);
-      Settings.instance().setUnifiedPushEnabled(false);
-      refreshUnifiedPushRows();
-      return;
-    }
-    Settings.instance().setUnifiedPushEnabled(enable);
-    view.getToggler().setRadioEnabled(enable, true);
-    DeviceTokenRetrieverInstance.invalidate(); // @MadeByLLM("claude-opus-5-5")
-    if (enable) {
-      UnifiedPushHelper.INSTANCE.requestRegistration(context(), null);
+  private void handleUnifiedPushToggle () {
+    if (Settings.instance().isUnifiedPushEnabled()) {
+      UnifiedPushHelper.INSTANCE.changeProvider(context(), null);
     } else {
-      UnifiedPushHelper.INSTANCE.unregister(context());
-      adapter.removeItemById(R.id.sep_unifiedPushDistributor);
-      adapter.removeItemById(R.id.btn_unifiedPushDistributor);
-      adapter.removeItemById(R.id.btn_unifiedPushDistributorInfo);
+      showUnifiedPushDistributorDialog();
     }
-    refreshUnifiedPushRows();
-    adapter.notifyDataSetChanged();
   }
 
   private void showUnifiedPushDistributorDialog () {
-    UnifiedPushHelper.UnifiedPushState state = getUnifiedPushState();
-    if (state.getStatus() == UnifiedPushHelper.Status.UNSUPPORTED) {
-      UI.showToast(Lang.getString(R.string.UnifiedPushUnavailablePlay), Toast.LENGTH_SHORT);
-      return;
-    }
     List<String> distributorPackages = UnifiedPushHelper.INSTANCE.availableDistributors(context());
     if (distributorPackages.isEmpty()) {
       UI.showToast(Lang.getString(R.string.UnifiedPushNoDistributor), Toast.LENGTH_SHORT);
+      return;
+    }
+    if (distributorPackages.size() == 1) {
+      UnifiedPushHelper.INSTANCE.changeProvider(context(), distributorPackages.get(0));
       return;
     }
     ArrayList<String> readableNames = new ArrayList<>();
@@ -1751,11 +1749,7 @@ public class SettingsBugController extends RecyclerViewController<SettingsBugCon
     builder.setTitle(R.string.UnifiedPushPickDistributor);
     builder.setSingleChoiceItems(items, -1, (dialog, which) -> {
       String distributor = distributorPackages.get(which);
-      UnifiedPushHelper.INSTANCE.selectDistributor(context(), distributor);
-      Settings.instance().setUnifiedPushEnabled(true);
-      DeviceTokenRetrieverInstance.invalidate(); // @MadeByLLM("claude-opus-5-5")
-      refreshUnifiedPushRows();
-      adapter.notifyDataSetChanged();
+      UnifiedPushHelper.INSTANCE.changeProvider(context(), distributor);
       dialog.dismiss();
     });
     builder.setNegativeButton(R.string.Cancel, null);

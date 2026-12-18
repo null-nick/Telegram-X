@@ -78,6 +78,7 @@ import org.thunderdog.challegram.loader.ImageFile;
 import org.thunderdog.challegram.loader.ImageLoader;
 import org.thunderdog.challegram.loader.gif.GifBridge;
 import org.thunderdog.challegram.navigation.ViewController;
+import org.thunderdog.challegram.push.UnifiedPushHelper;
 import org.thunderdog.challegram.sync.SyncHelper;
 import org.thunderdog.challegram.theme.ColorId;
 import org.thunderdog.challegram.theme.Theme;
@@ -729,6 +730,20 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     incrementJobReferenceCount(JOB_ID_CHECK_DEVICE_TOKEN);
     send(new TdApi.RegisterDevice(deviceToken, otherUserIds), (pushReceiverId, error) -> {
       try {
+        if (deviceToken != context.getToken()) {
+          U.run(onDone);
+          return;
+        }
+        if (deviceToken instanceof TdApi.DeviceTokenSimplePush &&
+            error != null && error.code == 400) {
+          UI.post(() -> {
+            if (deviceToken == context.getToken()) {
+              UnifiedPushHelper.INSTANCE.handleRegistrationFailed("ENDPOINT_REJECTED", null);
+            }
+          });
+          U.run(onDone);
+          return;
+        }
         if (pushReceiverId != null) {
           TDLib.Tag.notifications("Successfully registered device token:%s, accountId:%d, otherUserIdsCount:%d", deviceToken, accountId, otherUserIds.length);
           Settings.instance().putNotificationReceiverId(pushReceiverId.id, accountId);
@@ -6314,10 +6329,18 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     }
   }
 
+  void refreshNotificationParameters () {
+    runOnTdlibThread(() -> updateNotificationParameters(client()));
+  }
+
+  static boolean notificationsDisabled () {
+    return Config.FORCE_DISABLE_NOTIFICATIONS && !Settings.instance().isUnifiedPushEnabled();
+  }
+
   private void updateNotificationParameters (Client client) {
     final int notificationGroupCountMax, notificationGroupSizeMax;
 
-    if (Config.FORCE_DISABLE_NOTIFICATIONS || isServiceInstance()) {
+    if (notificationsDisabled() || isServiceInstance()) {
       // Disable Notifications API if we are running experimental build
       notificationGroupCountMax = 0;
       notificationGroupSizeMax = 1;
@@ -11511,7 +11534,9 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     connectionListeners = new ConditionalExecutor(() -> authorizationStatus() != Status.UNKNOWN && connectionState == ConnectionState.CONNECTED).onAddRemove(this::onJobAdded, this::onJobRemoved), // Executed once connected
     notificationInitListeners = new ConditionalExecutor(() -> {
       final int status = authorizationStatus();
-      return status == Status.UNAUTHORIZED || (status == Status.READY && (haveInitializedNotifications || isServiceInstance() || Config.FORCE_DISABLE_NOTIFICATIONS));
+      return status == Status.UNAUTHORIZED ||
+        (status == Status.READY &&
+          (haveInitializedNotifications || isServiceInstance() || notificationsDisabled()));
     }).onAddRemove(this::onJobAdded, this::onJobRemoved),
     notificationListeners = new ConditionalExecutor(() -> !havePendingNotifications).onAddRemove(this::onJobAdded, this::onJobRemoved),
     notificationConsistencyListeners = new ConditionalExecutor(() -> false),

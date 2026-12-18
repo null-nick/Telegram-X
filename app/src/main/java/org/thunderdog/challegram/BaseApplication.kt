@@ -16,12 +16,12 @@ package org.thunderdog.challegram
 
 import android.content.Context
 import androidx.work.Configuration
+import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.MainScope
 import org.thunderdog.challegram.push.FirebaseDeviceTokenRetriever
 import org.thunderdog.challegram.push.UnifiedPushDeviceTokenRetriever
-import org.thunderdog.challegram.push.UnifiedPushHelper
 import org.thunderdog.challegram.service.PushHandler
 import org.thunderdog.challegram.telegram.TdlibManager
 import org.thunderdog.challegram.unsorted.AppContext
@@ -50,26 +50,18 @@ class BaseApplication : TgxApplication(), Configuration.Provider {
       },
       object : DeviceTokenRetrieverFactory {
         override fun onCreateNewTokenRetriever(context: Context): DeviceTokenRetriever {
+          if (Settings.instance().isUnifiedPushEnabled) {
+            return UnifiedPushDeviceTokenRetriever()
+          }
           val defaultTokenRetriever = FirebaseDeviceTokenRetriever()
-          val extensionTokenRetriever = TelegramXExtension.createNewTokenRetriever(context)
-          val unifiedPushTokenRetriever = UnifiedPushDeviceTokenRetriever()
-
-          val unifiedEnabled = Settings.instance().isUnifiedPushEnabled()
-          val preferAlternative = unifiedEnabled || !BuildConfig.EXPERIMENTAL && (
-            Settings.instance().isExperimentEnabled(Settings.EXPERIMENT_FLAG_FORCE_ALTERNATIVE_PUSH_SERVICE) ||
-              !defaultTokenRetriever.isAvailable(applicationContext)
-            )
-
-          if (preferAlternative) {
-            val availableExtension = extensionTokenRetriever?.takeIf { it.isAvailable(applicationContext) }
-            if (availableExtension != null) {
-              return availableExtension
-            }
-            if (unifiedEnabled && unifiedPushTokenRetriever.isAvailable(applicationContext)) {
-              return unifiedPushTokenRetriever
-            } else if (unifiedEnabled && !UnifiedPushHelper.isSupported(applicationContext)) {
-              PushManagerBridge.log("UnifiedPush disabled: using Firebase because Google Play services are available")
-            }
+          if (!BuildConfig.EXPERIMENTAL && (
+              Settings.instance().isExperimentEnabled(
+                Settings.EXPERIMENT_FLAG_FORCE_ALTERNATIVE_PUSH_SERVICE
+              ) || !defaultTokenRetriever.isAvailable(applicationContext)
+            )) {
+            TelegramXExtension.createNewTokenRetriever(context)
+              ?.takeIf { it.isAvailable(applicationContext) }
+              ?.let { return it }
           }
           return defaultTokenRetriever
         }
@@ -78,12 +70,16 @@ class BaseApplication : TgxApplication(), Configuration.Provider {
 
     AppContext.init(applicationContext)
 
+    configurePushProvider()
+  }
+
+  fun configurePushProvider() {
+    val retriever = DeviceTokenRetrieverInstance.get()
     if (!BuildConfig.EXPERIMENTAL) {
-      val deviceTokenRetriever = DeviceTokenRetrieverInstance.get()
-      TelegramXExtension.configure(this, deviceTokenRetriever)
-      if (deviceTokenRetriever !is FirebaseDeviceTokenRetriever) {
-        FirebaseMessaging.getInstance().isAutoInitEnabled = false
-      }
+      TelegramXExtension.configure(this, retriever)
+    }
+    if (BuildConfig.FIREBASE_MESSAGING_ENABLED && FirebaseApp.initializeApp(this) != null) {
+      FirebaseMessaging.getInstance().isAutoInitEnabled = retriever is FirebaseDeviceTokenRetriever
     }
   }
 

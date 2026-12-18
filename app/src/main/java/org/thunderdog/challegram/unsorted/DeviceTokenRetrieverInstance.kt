@@ -24,6 +24,7 @@ object DeviceTokenRetrieverInstance {
   }
 
   @JvmStatic
+  @Synchronized
   fun get(): DeviceTokenRetriever {
     if (deviceTokenRetriever == null) {
       initialize()

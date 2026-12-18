@@ -83,7 +83,7 @@ public class TdlibNotificationHelper implements Iterable<TdlibNotificationGroup>
   }
 
   private static boolean accept (TdApi.NotificationGroupType type) {
-    if (Config.FORCE_DISABLE_NOTIFICATIONS) {
+    if (Tdlib.notificationsDisabled()) {
       // Ignore all notifications in experimental builds
       return false;
     }

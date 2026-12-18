@@ -50,6 +50,7 @@ import org.thunderdog.challegram.player.TGPlayerController;
 import org.thunderdog.challegram.sync.SyncHelper;
 import org.thunderdog.challegram.tool.UI;
 import org.thunderdog.challegram.unsorted.AppContext;
+import org.thunderdog.challegram.unsorted.DeviceTokenRetrieverInstance;
 import org.thunderdog.challegram.unsorted.Settings;
 import org.thunderdog.challegram.util.AppBuildInfo;
 import org.thunderdog.challegram.util.Crash;
@@ -1600,6 +1601,9 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     if (!isRegistered) {
       TdlibSettingsManager.unregisterDevice(accountId);
     }
+    if (token instanceof TdApi.DeviceTokenSimplePush) {
+      global().notifyTokenStateChanged(tokenState, tokenError, tokenFullError);
+    }
   }
 
   void unregisterDevices (@Tdlib.Mode int instanceMode, int excludeAccountId, long[] excludeUserIds) {
@@ -1966,13 +1970,35 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     return tokenFullError;
   }
 
-  private TdApi.DeviceToken token;
+  private volatile TdApi.DeviceToken token;
+  private int providerGeneration;
+
+  public synchronized void refreshPushProvider () {
+    providerGeneration++;
+    DeviceTokenRetrieverInstance.invalidate();
+    token = null;
+    tokenState = TokenState.NONE;
+    Settings.instance().setDeviceToken(null);
+    if (Config.FORCE_DISABLE_NOTIFICATIONS) {
+      for (TdlibAccount account : this) {
+        Tdlib tdlib = account.activeTdlib();
+        if (tdlib != null) {
+          tdlib.refreshNotificationParameters();
+        }
+      }
+    }
+    checkDeviceToken();
+  }
 
   public TdApi.DeviceToken getToken () {
     return token;
   }
 
   public synchronized void setDeviceToken (TdApi.DeviceToken token) {
+    boolean unified = token instanceof TdApi.DeviceTokenSimplePush;
+    if (Settings.instance().isUnifiedPushEnabled() != unified) {
+      return;
+    }
     if (!Td.equalsTo(this.token, token)) {
       Settings.instance().setDeviceToken(token);
       this.token = token;
@@ -1998,7 +2024,8 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
       }
       return;
     }
-    if (!BuildConfig.FIREBASE_MESSAGING_ENABLED) {
+    boolean unified = Settings.instance().isUnifiedPushEnabled();
+    if (!unified && !BuildConfig.FIREBASE_MESSAGING_ENABLED) {
       setTokenState(TokenState.ERROR, EXPERIMENTAL_BUILD_ERROR, null);
       if (after != null) {
         after.runWithBool(false);
@@ -2006,25 +2033,37 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
       return;
     }
     setTokenState(TokenState.INITIALIZING);
-    TdlibNotificationUtils.getDeviceToken(AppContext.get(), retryCount, new TokenRetrieverListener() {
+    int generation = providerGeneration;
+    TokenRetrieverListener listener = new TokenRetrieverListener() {
 
       @Override
       public void onTokenRetrievalSuccess (TdApi.@NotNull DeviceToken token) {
-        setDeviceToken(token);
+        boolean current;
+        synchronized (TdlibManager.this) {
+          current = generation == providerGeneration;
+          if (current) {
+            setDeviceToken(token);
+          }
+        }
         if (after != null) {
-          after.runWithBool(true);
+          after.runWithBool(current);
         }
       }
 
       @Override
       public void onTokenRetrievalError (@NotNull String errorKey, @org.jetbrains.annotations.Nullable Throwable e) {
         TDLib.Tag.notifications("Failed to retrieve push token", e);
-        setTokenState(TokenState.ERROR, errorKey, e);
+        synchronized (TdlibManager.this) {
+          if (generation == providerGeneration) {
+            setTokenState(TokenState.ERROR, errorKey, e);
+          }
+        }
         if (after != null) {
           after.runWithBool(false);
         }
       }
-    });
+    };
+    TdlibNotificationUtils.getDeviceToken(AppContext.get(), unified ? 0 : retryCount, listener);
   }
 
   private void dispatchDeviceToken (TdApi.DeviceToken token) {
