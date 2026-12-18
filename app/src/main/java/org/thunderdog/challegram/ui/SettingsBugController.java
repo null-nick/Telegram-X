@@ -19,8 +19,11 @@ import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.SparseIntArray;
 import android.view.View;
@@ -1407,13 +1410,11 @@ public class SettingsBugController extends RecyclerViewController<SettingsBugCon
     } else if (viewId == R.id.btn_unifiedPushDistributor) {
       showUnifiedPushDistributorDialog();
     } else if (viewId == R.id.btn_unifiedPushBattery) {
-      try {
-        context().startActivity(new Intent(
-          android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
-        ));
-      } catch (ActivityNotFoundException | SecurityException e) {
-        UI.showToast(R.string.UnifiedPushBatteryManual, Toast.LENGTH_LONG);
-      }
+      openBatterySettings();
+    } else if (viewId == R.id.btn_unifiedPushBatteryApp) {
+      requestBatteryExemption(context().getPackageName());
+    } else if (viewId == R.id.btn_unifiedPushBatteryDistributor) {
+      requestBatteryExemption(getUnifiedPushState().getDistributorPackage());
     } else if (viewId == R.id.btn_tdlib) {
       openTdlibLogs(testerLevel, crash);
     } else if (viewId == R.id.btn_pushService) {
@@ -1744,6 +1745,8 @@ public class SettingsBugController extends RecyclerViewController<SettingsBugCon
         adapter.removeItemById(R.id.sep_unifiedPushDistributor);
         adapter.removeItemById(R.id.btn_unifiedPushDistributor);
         adapter.removeItemById(R.id.btn_unifiedPushDistributorInfo);
+        adapter.removeItemById(R.id.btn_unifiedPushBatteryApp);
+        adapter.removeItemById(R.id.btn_unifiedPushBatteryDistributor);
         adapter.removeItemById(R.id.btn_unifiedPushBattery);
         adapter.removeItemById(R.id.unifiedPushBatteryInfo);
       }
@@ -1823,6 +1826,74 @@ public class SettingsBugController extends RecyclerViewController<SettingsBugCon
     } else {
       adapter.getItem(index).setString(summary);
       adapter.notifyItemChanged(index);
+    }
+    updateBatteryAction(
+      R.id.btn_unifiedPushBatteryApp,
+      Lang.getString(R.string.AppName),
+      app
+    );
+    updateBatteryAction(
+      R.id.btn_unifiedPushBatteryDistributor,
+      state.getDistributorName(),
+      distributor
+    );
+  }
+
+  private void updateBatteryAction (
+    @IdRes int id,
+    @Nullable String name,
+    UnifiedPushHelper.BatteryStatus status
+  ) {
+    int index = adapter.indexOfViewById(id);
+    if (name == null || status == UnifiedPushHelper.BatteryStatus.EXEMPT ||
+        status == UnifiedPushHelper.BatteryStatus.UNKNOWN) {
+      if (index != -1) {
+        adapter.removeItemById(id);
+      }
+      return;
+    }
+    String label = Lang.getString(R.string.UnifiedPushAllowBackground, name);
+    if (index == -1) {
+      int position = id == R.id.btn_unifiedPushBatteryApp ?
+        adapter.indexOfViewById(R.id.btn_unifiedPushDistributorInfo) + 1 :
+        adapter.indexOfViewById(R.id.btn_unifiedPushBattery);
+      adapter.addItem(position, new ListItem(ListItem.TYPE_SETTING, id, 0, label)
+        .setTextColorId(ColorId.textNeutral));
+    } else if (adapter.getItem(index).setStringIfChanged(label)) {
+      adapter.notifyItemChanged(index);
+    }
+  }
+
+  private void requestBatteryExemption (@Nullable String packageName) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !StringUtils.isEmpty(packageName)) {
+      try {
+        PowerManager power = context().getSystemService(PowerManager.class);
+        String permission = android.Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS;
+        // Android also checks the target package and may silently close the dialog.
+        if (power != null && !power.isIgnoringBatteryOptimizations(packageName) &&
+            context().checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED &&
+            context().getPackageManager().checkPermission(permission, packageName) ==
+              PackageManager.PERMISSION_GRANTED) {
+          context().startActivity(new Intent(
+            android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.fromParts("package", packageName, null)
+          ));
+          return;
+        }
+      } catch (ActivityNotFoundException | SecurityException e) {
+        Log.w("Cannot request battery exemption", e);
+      }
+    }
+    openBatterySettings();
+  }
+
+  private void openBatterySettings () {
+    try {
+      context().startActivity(new Intent(
+        android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
+      ));
+    } catch (ActivityNotFoundException | SecurityException e) {
+      UI.showToast(R.string.UnifiedPushBatteryManual, Toast.LENGTH_LONG);
     }
   }
 

@@ -3558,6 +3558,7 @@
   <string name="UnifiedPushUnavailablePlay">UnifiedPush isn\'t available on this build when Google Play services are active.</string>
   <string name="UnifiedPushDistributorMissing">Notifications won\'t arrive until you install or select a UnifiedPush distributor.</string>
   <string name="UnifiedPushActive">Receiving notifications via %1$s</string>
+  <string name="UnifiedPushAllowBackground">Allow background use for %1$s</string>
   <string name="UnifiedPushBatterySettings">Open battery optimization settings</string>
   <string name="UnifiedPushBatteryOptimized">Optimized</string>
   <string name="UnifiedPushBatteryExempt">Not optimized</string>
