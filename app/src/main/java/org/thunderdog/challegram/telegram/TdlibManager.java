@@ -2092,6 +2092,7 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
           hasNonRegistered = true;
         }
         if (account.hasTdlib(true)) {
+          account.tdlib().checkConnectionParams();
           account.tdlib().checkDeviceTokenImpl(null);
         }
       }

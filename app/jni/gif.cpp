@@ -23,13 +23,13 @@
 #include <vector>
 #include <tlottie.h>
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 extern "C" {
 #include <libavformat/avformat.h>
 #include <libavutil/cpu.h>
-#include <libavutil/encryption_info.h>
 #include <libavutil/eval.h>
 #include <libavutil/imgutils.h>
 #include <libswscale/swscale.h>
@@ -187,7 +187,7 @@ class DecodedBy {
   DecoderMemory *const previousMemory;
 };
 
-// The alignment of av_malloc, which the header takes
+// The largest alignment that av_malloc asks for, which the header takes
 #if defined(__i386__) || defined(__x86_64__)
 #define FFMPEG_ALIGNMENT 64
 #else
@@ -239,10 +239,13 @@ static void *writeBlockHeader (void *base, DecoderMemory *memory, int64_t size) 
   return block;
 }
 
-extern "C" void *tgx_ff_malloc (size_t size) {
-  // All blocks of FFmpeg, built with --malloc-prefix=tgx_ff_
+extern "C" int tgx_ff_posix_memalign (void **block, size_t alignment, size_t size) {
+  // av_malloc of FFmpeg, built with --malloc-prefix=tgx_ff_
+  if (alignment > FFMPEG_ALIGNMENT) {
+    return EINVAL;
+  }
   if (size > std::numeric_limits<uint32_t>::max() - FFMPEG_ALIGNMENT) {
-    return nullptr;
+    return ENOMEM;
   }
   const size_t blockSize = size + FFMPEG_ALIGNMENT;
   DecoderMemory *memory = checkedDecodedMemory();
@@ -251,7 +254,7 @@ extern "C" void *tgx_ff_malloc (size_t size) {
     memory->used += (int64_t) blockSize;
   } else if (memory != nullptr &&
              !memory->take((int64_t) blockSize, (int64_t) blockSize, false)) {
-    return nullptr;
+    return ENOMEM;
   }
 #if __ANDROID_API__ >= 17
   void *base = nullptr;
@@ -265,12 +268,13 @@ extern "C" void *tgx_ff_malloc (size_t size) {
     if (memory != nullptr) {
       memory->used -= (int64_t) blockSize;
     }
-    return nullptr;
+    return ENOMEM;
   }
   if (memory != nullptr) {
     memory->references++;
   }
-  return writeBlockHeader(base, memory, (int64_t) blockSize);
+  *block = writeBlockHeader(base, memory, (int64_t) blockSize);
+  return 0;
 }
 
 extern "C" void *tgx_ff_realloc (void *block, size_t size) {
@@ -372,16 +376,6 @@ extern "C" int __wrap_avcodec_open2 (AVCodecContext *context, const AVCodec *cod
   }
   InCodecCall call;
   return __real_avcodec_open2(context, codec, options);
-}
-
-extern "C" AVEncryptionInitInfo *__real_av_encryption_init_info_get_side_data (
-  const uint8_t *sideData, size_t sideDataSize);
-
-extern "C" AVEncryptionInitInfo *__wrap_av_encryption_init_info_get_side_data (
-  const uint8_t *sideData, size_t sideDataSize) {
-  // Its copy isn't refused: FFmpeg before 6.1.7 read through NULL on a refused block
-  InCodecCall call;
-  return __real_av_encryption_init_info_get_side_data(sideData, sideDataSize);
 }
 
 extern "C" int __wrap_avcodec_send_packet (AVCodecContext *context, const AVPacket *packet) {
@@ -506,13 +500,7 @@ struct VideoInfo {
     path(path), memory(new DecoderMemory(MAX_DECODER_MEMORY, new DecoderMemory(codecMemory))) { }
 
   ~VideoInfo () {
-    if (video_dec_ctx) {
-#if LIBAVFORMAT_VERSION_MAJOR < 59
-      avcodec_close(video_dec_ctx);
-#endif
-      avcodec_free_context(&video_dec_ctx);
-      video_dec_ctx = nullptr;
-    }
+    avcodec_free_context(&video_dec_ctx);
     if (fmt_ctx) {
       avformat_close_input(&fmt_ctx);
       fmt_ctx = nullptr;
@@ -521,11 +509,8 @@ struct VideoInfo {
       av_frame_free(&frame);
       frame = nullptr;
     }
-    if (scale_ctx) {
-      sws_freeContext(scale_ctx);
-      scale_ctx = nullptr;
-    }
-    sws_freeContext(frame_scale_ctx);
+    sws_free_context(&scaleContext);
+    av_frame_free(&bitmapFrame);
     free(scaleBuffer);
     if (packet != nullptr) {
       av_packet_free(&packet);
@@ -541,16 +526,12 @@ struct VideoInfo {
   int video_stream_idx = -1;
   AVStream *video_stream = nullptr;
   AVCodecContext *video_dec_ctx = nullptr;
-  SwsContext *scale_ctx = nullptr;
-  SwsContext *frame_scale_ctx = nullptr;
-  int frameScaleWidth = -1, frameScaleHeight = -1;
-  AVPixelFormat frameScaleFormat = AV_PIX_FMT_NONE;
+  SwsContext *scaleContext = nullptr;
+  AVFrame *bitmapFrame = nullptr;
   uint8_t *scaleBuffer = nullptr;
   size_t scaleBufferSize = 0;
   AVFrame *frame = nullptr;
-  int srcWidth = -1, srcHeight = -1;
   int maxSide = MAX_ANIMATION_SIDE;
-  AVPixelFormat srcFormat = AV_PIX_FMT_NONE;
   int dstWidth = -1, dstHeight = -1;
   int frameRate = -1;
   bool has_decoded_frames = false;
@@ -602,7 +583,7 @@ static int decoderThreadCount () {
 
 int open_codec_context (int *stream_idx, AVCodecContext **dec_ctx, AVFormatContext *fmt_ctx,
                         enum AVMediaType type, int maxSide, int64_t maxPixels,
-                        const char *codecs) {
+                        const char *codecs, bool keepsTransparency) {
   int ret;
   AVStream *st;
   AVDictionary *opts = nullptr;
@@ -650,9 +631,13 @@ int open_codec_context (int *stream_idx, AVCodecContext **dec_ctx, AVFormatConte
       context->thread_count = 1;
     }
 
-    av_dict_set(&opts, "refcounted_frames", "1", 0);
     av_dict_set(&opts, "codec_whitelist", codecs, 0);
     av_dict_set(&opts, "export_side_data", "film_grain", 0);
+    if (dec->id == AV_CODEC_ID_GIF) {
+      // Of transparent pixels, white of no alpha by default, which a premultiplied bitmap can't
+      // hold; black where the server's MP4 of an animation has them so
+      av_dict_set_int(&opts, "trans_color", keepsTransparency ? 0 : 0xFF000000, 0);
+    }
     ret = avcodec_open2(*dec_ctx, dec, &opts);
     av_dict_free(&opts);
     if (ret < 0) {
@@ -664,16 +649,19 @@ int open_codec_context (int *stream_idx, AVCodecContext **dec_ctx, AVFormatConte
   return 0;
 }
 
-static SwsContext *getScaleContext (int srcWidth, int srcHeight, AVPixelFormat srcFormat,
-                                    int dstWidth, int dstHeight) {
-  const int flags =
-    srcWidth == dstWidth && srcHeight == dstHeight ? SWS_FAST_BILINEAR : SWS_BILINEAR;
-  return sws_getContext(srcWidth, srcHeight, srcFormat, dstWidth, dstHeight,
-                        BITMAP_TARGET_FORMAT, flags, nullptr, nullptr, nullptr);
+static int seekToTimestamp (AVFormatContext *context, int64_t timestamp) {
+  // Formats without an index of their own, of ours only GIF, are sought by time by reading them
+  // again to their end, as a GIF has one key frame
+  const int flags = context->iformat->flags;
+  if (timestamp == 0 && (flags & AVFMT_GENERIC_INDEX) != 0 && (flags & AVFMT_NO_BYTE_SEEK) == 0) {
+    return av_seek_frame(context, -1, 0, AVSEEK_FLAG_BYTE);
+  }
+  return avformat_seek_file(context, -1, std::numeric_limits<int64_t>::min(), timestamp,
+                            std::numeric_limits<int64_t>::max(), 0);
 }
 
 JNI_FUNC(jlong, createDecoder, jstring src, jlongArray data, jdouble startMediaTimestamp,
-         jint maxSourceSize) {
+         jint maxSourceSize, jboolean keepsTransparency) {
   const int maxSide = maxSourceSize > 0 ? std::min((int) maxSourceSize, MAX_ANIMATION_SIDE) :
     MAX_ANIMATION_SIDE;
   // Decoders align frames to blocks of up to 64 pixels
@@ -727,7 +715,7 @@ JNI_FUNC(jlong, createDecoder, jstring src, jlongArray data, jdouble startMediaT
   }
 
   if (open_codec_context(&info->video_stream_idx, &info->video_dec_ctx, info->fmt_ctx,
-                         AVMEDIA_TYPE_VIDEO, maxSide, maxPixels, codecs) >= 0) {
+                         AVMEDIA_TYPE_VIDEO, maxSide, maxPixels, codecs, keepsTransparency) >= 0) {
     info->video_stream = info->fmt_ctx->streams[info->video_stream_idx];
   }
 
@@ -751,11 +739,11 @@ JNI_FUNC(jlong, createDecoder, jstring src, jlongArray data, jdouble startMediaT
     return 0;
   }
 
-  const int srcWidth = info->srcWidth = info->video_dec_ctx->width;
-  const int srcHeight = info->srcHeight = info->video_dec_ctx->height;
-  const AVPixelFormat srcFormat = info->srcFormat = info->video_dec_ctx->pix_fmt;
+  const int srcWidth = info->video_dec_ctx->width;
+  const int srcHeight = info->video_dec_ctx->height;
+  const AVPixelFormat srcFormat = info->video_dec_ctx->pix_fmt;
   if (srcWidth <= 0 || srcHeight <= 0 || std::max(srcWidth, srcHeight) > maxSide ||
-      srcFormat == AV_PIX_FMT_NONE) {
+      srcFormat == AV_PIX_FMT_NONE || !sws_test_format(srcFormat, 0)) {
     loge(TAG_GIF_LOADER, "can't play %dx%d, format: %d, %s", srcWidth, srcHeight, srcFormat,
          info->path.c_str());
     delete info;
@@ -773,18 +761,6 @@ JNI_FUNC(jlong, createDecoder, jstring src, jlongArray data, jdouble startMediaT
     dstHeight = std::max(1, dstHeight - dstHeight % 2);
   }
 
-  // Frames with alpha are scaled by scaleChangedFrame
-  if (srcFormat != AV_PIX_FMT_YUVA420P &&
-      (srcFormat != BITMAP_TARGET_FORMAT || dstWidth != srcWidth || dstHeight != srcHeight)) {
-    info->scale_ctx = getScaleContext(srcWidth, srcHeight, srcFormat, dstWidth, dstHeight);
-    if (info->scale_ctx == nullptr) {
-      loge(TAG_GIF_LOADER, "can't scale %dx%d to %dx%d, format: %d, %s", srcWidth, srcHeight,
-           dstWidth, dstHeight, srcFormat, info->path.c_str());
-      delete info;
-      return 0;
-    }
-  }
-
   const double framesPerSecond = av_q2d(info->video_stream->avg_frame_rate);
   const long frameRate = std::isfinite(framesPerSecond) && framesPerSecond > 0 ?
     (long) (1000.0 * std::min(framesPerSecond, MAX_FRAME_RATE)) : 0;
@@ -794,10 +770,7 @@ JNI_FUNC(jlong, createDecoder, jstring src, jlongArray data, jdouble startMediaT
   info->frameRate = frameRate;
 
   const int64_t ts = (int64_t) (startMediaTimestamp * (double) AV_TIME_BASE);
-  ret = avformat_seek_file(
-    info->fmt_ctx, -1,
-    std::numeric_limits<int64_t>::min(), ts,
-    std::numeric_limits<int64_t>::max(), 0);
+  ret = seekToTimestamp(info->fmt_ctx, ts);
   if (ret < 0) {
     loge(TAG_GIF_LOADER, "can't seek to startMediaTimestamp %s, %s", info->path.c_str(),
          av_err2str(ret));
@@ -859,11 +832,7 @@ JNI_FUNC(jboolean, seekVideoToStart, jlong ptr) {
   drop_pending_frame(info);
   DecodedBy decoded(info->maxSide, info->memory);
 
-  int ret = 0;
-  ret = avformat_seek_file(
-    info->fmt_ctx, -1,
-    std::numeric_limits<int64_t>::min(), 0,
-    std::numeric_limits<int64_t>::max(), 0);
+  const int ret = seekToTimestamp(info->fmt_ctx, 0);
   if (ret < 0) {
     loge(TAG_GIF_LOADER, "can't forcely seek to beginning of file %s, %s", info->path.c_str(),
          av_err2str(ret));
@@ -885,13 +854,26 @@ JNI_FUNC(jboolean, isVideoBroken, jlong ptr) {
   }
 }
 
-static bool scaleFrame (VideoInfo *info, SwsContext *context, const AVFrame *frame, void *pixels,
+static bool scaleFrame (VideoInfo *info, const AVFrame *frame, void *pixels,
                         const AndroidBitmapInfo &bitmapInfo) {
   const int width = (int) bitmapInfo.width;
   const int height = (int) bitmapInfo.height;
   const int stride = (int) bitmapInfo.stride;
-  uint8_t *dst[4] = {(uint8_t *) pixels};
-  int dstStride[4] = {stride};
+  if (info->scaleContext == nullptr) {
+    info->scaleContext = sws_alloc_context();
+  }
+  if (info->bitmapFrame == nullptr) {
+    info->bitmapFrame = av_frame_alloc();
+  }
+  if (info->scaleContext == nullptr || info->bitmapFrame == nullptr) {
+    return false;
+  }
+  AVFrame *bitmapFrame = info->bitmapFrame;
+  bitmapFrame->format = BITMAP_TARGET_FORMAT;
+  bitmapFrame->width = width;
+  bitmapFrame->height = height;
+  bitmapFrame->data[0] = (uint8_t *) pixels;
+  bitmapFrame->linesize[0] = stride;
   const int blockStride = FFALIGN(width, SCALE_BLOCK_PIXELS) * 4;
   if (stride < blockStride) {
     const size_t size = (size_t) blockStride * height;
@@ -903,79 +885,81 @@ static bool scaleFrame (VideoInfo *info, SwsContext *context, const AVFrame *fra
     if (info->scaleBuffer == nullptr) {
       return false;
     }
-    dst[0] = info->scaleBuffer;
-    dstStride[0] = blockStride;
+    bitmapFrame->data[0] = info->scaleBuffer;
+    bitmapFrame->linesize[0] = blockStride;
   }
-  // Errors are negative: the NEON converters of swscale for arm32 give 0 for a whole frame
-  if (sws_scale(context, frame->data, frame->linesize, 0, frame->height, dst, dstStride) < 0) {
+  info->scaleContext->flags =
+    frame->width == width && frame->height == height ? SWS_FAST_BILINEAR : SWS_BILINEAR;
+  if (sws_scale_frame(info->scaleContext, bitmapFrame, frame) < 0) {
     return false;
   }
-  if (dst[0] != pixels) {
-    av_image_copy_plane((uint8_t *) pixels, stride, dst[0], dstStride[0], width * 4, height);
+  if (bitmapFrame->data[0] != pixels) {
+    av_image_copy_plane((uint8_t *) pixels, stride, bitmapFrame->data[0],
+                        bitmapFrame->linesize[0], width * 4, height);
   }
-  return true;
-}
-
-static bool scaleChangedFrame (VideoInfo *info, const AVFrame *frame, void *pixels,
-                               const AndroidBitmapInfo &bitmapInfo) {
-  const auto format = (AVPixelFormat) frame->format;
-  // sws_getCachedContext would make it again for each frame of yuvj formats, which swscale keeps
-  // as their yuv ones
-  if (frame->width != info->frameScaleWidth || frame->height != info->frameScaleHeight ||
-      format != info->frameScaleFormat) {
-    sws_freeContext(info->frame_scale_ctx);
-    info->frame_scale_ctx = getScaleContext(frame->width, frame->height, format, info->dstWidth,
-                                            info->dstHeight);
-    info->frameScaleWidth = frame->width;
-    info->frameScaleHeight = frame->height;
-    info->frameScaleFormat = format;
-  }
-  if (info->frame_scale_ctx == nullptr ||
-      !scaleFrame(info, info->frame_scale_ctx, frame, pixels, bitmapInfo)) {
-    return false;
-  }
-  const AVPixFmtDescriptor *descriptor = av_pix_fmt_desc_get(format);
-  if (descriptor != nullptr && (descriptor->flags & AV_PIX_FMT_FLAG_ALPHA) != 0) {
+  const AVPixFmtDescriptor *descriptor = av_pix_fmt_desc_get((AVPixelFormat) frame->format);
+  if ((descriptor->flags & AV_PIX_FMT_FLAG_ALPHA) != 0 &&
+      (descriptor->flags & AV_PIX_FMT_FLAG_RGB) == 0) {
     // Bitmaps keep alpha premultiplied, as I420AlphaToARGBMatrix gives it, and swscale doesn't
-    libyuv::ARGBAttenuate((uint8_t *) pixels, (int) bitmapInfo.stride, (uint8_t *) pixels,
-                          (int) bitmapInfo.stride, info->dstWidth, info->dstHeight);
+    libyuv::ARGBAttenuate((uint8_t *) pixels, stride, (uint8_t *) pixels, stride, width, height);
   }
   return true;
 }
 
-static bool copyFrame (const AVFrame *frame, void *pixels, const AndroidBitmapInfo &bitmapInfo) {
+static const libyuv::YuvConstants *rgbaConstants (const AVFrame *frame) {
+  // The matrix and range of the frame as near as libyuv has them, with U and V swapped for RGBA
+  const bool fullRange = frame->color_range == AVCOL_RANGE_JPEG;
+  switch (frame->colorspace) {
+    case AVCOL_SPC_BT709:
+    case AVCOL_SPC_SMPTE240M:
+      return fullRange ? &libyuv::kYvuF709Constants : &libyuv::kYvuH709Constants;
+    case AVCOL_SPC_BT2020_NCL:
+      return fullRange ? &libyuv::kYvuV2020Constants : &libyuv::kYvu2020Constants;
+    default:
+      return fullRange ? &libyuv::kYvuJPEGConstants : &libyuv::kYvuI601Constants;
+  }
+}
+
+static void keepMatrixAndRange (AVFrame *frame) {
+  // Of the colors of a frame only its matrix and range, as libyuv takes them: otherwise swscale
+  // maps gamuts and tones of HDR by tables of megabytes and more passes, and refuses some tags
+  if (frame->colorspace == AVCOL_SPC_BT2020_CL) {
+    // Constant luminance, which swscale has no matrix of, is nearest to that of BT.2020
+    frame->colorspace = AVCOL_SPC_BT2020_NCL;
+  } else if (!sws_test_colorspace(frame->colorspace, 0)) {
+    frame->colorspace = AVCOL_SPC_UNSPECIFIED;
+  }
+  frame->color_primaries = AVCOL_PRI_UNSPECIFIED;
+  frame->color_trc = AVCOL_TRC_UNSPECIFIED;
+  av_frame_remove_side_data(frame, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
+  // Woven, as the bitmap shows it: swscale converts fields apart, refusing some heights
+  frame->flags &= ~AV_FRAME_FLAG_INTERLACED;
+}
+
+static bool convertFrame (VideoInfo *info, AVFrame *frame, void *pixels,
+                          const AndroidBitmapInfo &bitmapInfo) {
   const int width = (int) bitmapInfo.width;
   const int height = (int) bitmapInfo.height;
   const int stride = (int) bitmapInfo.stride;
-  if (frame->width != width || frame->height != height) {
-    return false;
+  keepMatrixAndRange(frame);
+  if (frame->width == width && frame->height == height) {
+    switch ((AVPixelFormat) frame->format) {
+      case BITMAP_TARGET_FORMAT:
+        av_image_copy_plane((uint8_t *) pixels, stride, frame->data[0], frame->linesize[0],
+                            width * 4, height);
+        return true;
+      case AV_PIX_FMT_YUVA420P:
+        // Alpha premultiplied as it's converted
+        return libyuv::I420AlphaToARGBMatrix(frame->data[0], frame->linesize[0], frame->data[2],
+                                             frame->linesize[2], frame->data[1],
+                                             frame->linesize[1], frame->data[3],
+                                             frame->linesize[3], (uint8_t *) pixels, stride,
+                                             rgbaConstants(frame), width, height, 1) == 0;
+      default:
+        break;
+    }
   }
-  auto *dst = (uint8_t *) pixels;
-  switch ((AVPixelFormat) frame->format) {
-    case BITMAP_TARGET_FORMAT:
-      av_image_copy_plane(dst, stride, frame->data[0], frame->linesize[0], width * 4, height);
-      return true;
-    case AV_PIX_FMT_YUV420P:
-    case AV_PIX_FMT_YUVJ420P:
-      if (frame->colorspace == AVColorSpace::AVCOL_SPC_BT709) {
-        return libyuv::H420ToARGB(frame->data[0], frame->linesize[0], frame->data[2],
-                                  frame->linesize[2], frame->data[1], frame->linesize[1],
-                                  dst, stride, width, height) == 0;
-      }
-      return libyuv::I420ToARGB(frame->data[0], frame->linesize[0], frame->data[2],
-                                frame->linesize[2], frame->data[1], frame->linesize[1],
-                                dst, stride, width, height) == 0;
-    case AV_PIX_FMT_YUVA420P:
-      return libyuv::I420AlphaToARGBMatrix(frame->data[0], frame->linesize[0], frame->data[2],
-                                           frame->linesize[2], frame->data[1], frame->linesize[1],
-                                           frame->data[3], frame->linesize[3], dst, stride,
-                                           &libyuv::kYvuI601Constants, width, height, 50) == 0;
-    case AV_PIX_FMT_BGRA:
-      return libyuv::ABGRToARGB(frame->data[0], frame->linesize[0], dst, stride, width,
-                                height) == 0;
-    default:
-      return false;
-  }
+  return scaleFrame(info, frame, pixels, bitmapInfo);
 }
 
 static void update_timestamps (JNIEnv *env, VideoInfo *info, jlongArray data) {
@@ -989,6 +973,12 @@ static void update_timestamps (JNIEnv *env, VideoInfo *info, jlongArray data) {
         dataArr[4] = timestamp - dataArr[3];
     }
     dataArr[3] = timestamp;
+    if (env->GetArrayLength(data) > 5) {
+      const double duration =
+        1000.0 * (double) info->frame->duration * av_q2d(info->video_stream->time_base);
+      dataArr[5] = std::isfinite(duration) && duration > 0 ?
+        (jlong) std::min(duration, MAX_TIMESTAMP_MS) : 0;
+    }
     env->ReleaseLongArrayElements(data, dataArr, 0);
   }
 }
@@ -1000,20 +990,9 @@ static bool to_android_bitmap (JNIEnv *env, VideoInfo *info, jobject bitmap) {
   if (AndroidBitmap_getInfo(env, bitmap, &bitmapInfo) == ANDROID_BITMAP_RESULT_SUCCESS &&
       bitmapInfo.format == ANDROID_BITMAP_FORMAT_RGBA_8888 &&
       bitmapInfo.width == info->dstWidth && bitmapInfo.height == info->dstHeight) {
-    AVFrame *frame = info->frame;
-
     void *pixels;
     if (AndroidBitmap_lockPixels(env, bitmap, &pixels) == ANDROID_BITMAP_RESULT_SUCCESS) {
-      if (info->scale_ctx != nullptr && frame->width == info->srcWidth &&
-          frame->height == info->srcHeight && frame->format == info->srcFormat) {
-        // TODO: find out why sws_scale doesn't support transparency (AV_PIX_FMT_YUVA420P) properly
-        // note: for now, updated libyuv + kYvuI601Constants in I420AlphaToARGBMatrix fixes AV_PIX_FMT_YUVA420P issue - but still needs to be researched
-        drawn = scaleFrame(info, info->scale_ctx, frame, pixels, bitmapInfo);
-      } else if (info->scale_ctx == nullptr && copyFrame(frame, pixels, bitmapInfo)) {
-        drawn = true;
-      } else {
-        drawn = scaleChangedFrame(info, frame, pixels, bitmapInfo);
-      }
+      drawn = convertFrame(info, info->frame, pixels, bitmapInfo);
       AndroidBitmap_unlockPixels(env, bitmap);
     }
   }
@@ -1040,12 +1019,12 @@ JNI_FUNC(jint, getVideoFrame, jlong ptr, jobject bitmap, jlongArray data) {
   if (info->is_broken) {
     return 0;
   }
+  DecodedBy decoded(info->maxSide, info->memory);
   if (info->has_pending_frame && bitmap != nullptr) {
     info->has_pending_frame = false;
     return draw_frame(env, info, bitmap, info->pending_frame_looped);
   }
   drop_pending_frame(info);
-  DecodedBy decoded(info->maxSide, info->memory);
 
   bool gotFrame = false;
   bool hasLooped = false;
@@ -1080,12 +1059,8 @@ JNI_FUNC(jint, getVideoFrame, jlong ptr, jobject bitmap, jlongArray data) {
         fatalError = true;
         break;
       }
-      ret = avformat_seek_file(
-        info->fmt_ctx, -1,
-        std::numeric_limits<int64_t>::min(), 0,
-        std::numeric_limits<int64_t>::max(), 0
-      );
-      if (ret != 0) {
+      ret = seekToTimestamp(info->fmt_ctx, 0);
+      if (ret < 0) {
         loge(TAG_GIF_LOADER, "can't seek %s to start, %s, drained_count: %zu", info->path.c_str(),
              av_err2str(ret),
              info->drained_count);

@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Base64
 import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
@@ -17,6 +18,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.annotation.RequiresApi
@@ -32,6 +34,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.Charset
 import java.security.SecureRandom
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 
@@ -56,7 +59,7 @@ class WebProxyCarrier(
 
   private val webView = WebView(context.applicationContext)
   private val hasProfile = tgx.flavor.setWebProxyProfile(webView, profile)
-  private val userAgent = webView.settings.userAgentString
+  private val userAgent = genericUserAgent(webView.settings.userAgentString)
   /** Old WebView: the hardening that the app puts at the start of the document of the bridge */
   @Volatile private var documentScript: String? = null
   private val isDocumentRequested = AtomicBoolean()
@@ -67,6 +70,7 @@ class WebProxyCarrier(
   private var pagesStarted = 0
   private var hasPassed = false
   private var isDone = false
+  private var isCounted = false
 
   init {
     if (hasProfile && isReused) {
@@ -89,6 +93,8 @@ class WebProxyCarrier(
       override fun onMessage(text: String?, data: ByteArray?, isMainFrame: Boolean, document: Any) {
         onPageMessage(text, data, isMainFrame, document)
       }
+
+      override fun onFlood() = fail(TdApi.WebProxyCarrierErrorTerminated())
     }
     if (!Config.ENABLE_TEST_HOOKS || !testOldWebView) {
       bridge = tgx.flavor.installWebProxyBridge(webView, address.origin, bridgeName,
@@ -101,6 +107,8 @@ class WebProxyCarrier(
       documentScript = fill(injected, "base64", token, receiver)
       bridge = JavascriptBridge(webView, injected, token, receiver, listener)
     }
+    WebProxyCarriers.onViewMade(profile)
+    isCounted = true
     if (bridge == null) {
       fail(TdApi.WebProxyCarrierErrorUnsupported())
     } else {
@@ -149,7 +157,15 @@ class WebProxyCarrier(
     if (!bridge.isBinary && message != null) {
       when {
         message.startsWith("b") -> {
-          binary = decodeBase64(message.substring(1)) ?: return
+          if (message.length - 1 > MAX_BASE64_CHARS) {
+            fail(TdApi.WebProxyCarrierErrorTerminated())
+            return
+          }
+          binary = decodeBase64(message.substring(1))
+          if (binary == null) {
+            fail(TdApi.WebProxyCarrierErrorTerminated())
+            return
+          }
           message = null
         }
         message.startsWith("t") -> message = message.substring(1)
@@ -203,10 +219,45 @@ class WebProxyCarrier(
     bridge = null
     webView.stopLoading()
     webView.destroy()
+    if (!hasProfile) {
+      forgetOrigin()
+    }
+    if (isCounted) {
+      isCounted = false
+      WebProxyCarriers.onViewDestroyed(profile)
+    }
+  }
+
+  private fun forgetOrigin() {
+    // Without a profile of its own the carrier shares the default one: what its origin left there
+    // goes, as far as WebView lets an app delete it, without telling when
+    WebStorage.getInstance().deleteOrigin(address.origin)
+    val cookies = CookieManager.getInstance()
+    val url = address.origin + address.pathPrefix
+    val names = cookies.getCookie(url).orEmpty().split(';')
+      .map { it.substringBefore('=').trim() }.filter { it.isNotEmpty() }
+    // A cookie goes only by its own path and domain, which WebView doesn't tell
+    val segments = address.pathPrefix.split('/').filter { it.isNotEmpty() }
+    val paths = listOf("/") + segments.indices.flatMap { index ->
+      val path = segments.take(index + 1).joinToString("/", prefix = "/")
+      listOf(path, "$path/")
+    }
+    val labels = address.host.split('.')
+    val domains = (0..labels.size - 2).map { labels.drop(it).joinToString(".") }
+    for (name in names) {
+      for (path in paths) {
+        cookies.setCookie(url, "$name=; Max-Age=0; Path=$path; Secure")
+        for (domain in domains) {
+          cookies.setCookie(url, "$name=; Max-Age=0; Path=$path; Domain=$domain; Secure")
+        }
+      }
+    }
   }
 
   @SuppressLint("SetJavaScriptEnabled")
   private fun configure(settings: WebSettings) {
+    settings.userAgentString = userAgent
+    tgx.flavor.hideWebProxyMarkers(settings)
     settings.javaScriptEnabled = true
     settings.domStorageEnabled = false
     @Suppress("DEPRECATION")
@@ -225,6 +276,9 @@ class WebProxyCarrier(
     settings.cacheMode = WebSettings.LOAD_NO_CACHE
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
       settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+      if (!hasProfile) {
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
+      }
     }
     @Suppress("DEPRECATION")
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
@@ -237,7 +291,12 @@ class WebProxyCarrier(
     }
   }
 
-  private fun intercept(url: String, isMainFrame: Boolean?): WebResourceResponse? {
+  private fun intercept(
+    url: String,
+    isMainFrame: Boolean?,
+    method: String? = null,
+    headers: Map<String, String>? = null
+  ): WebResourceResponse? {
     // Old WebView: only the first document, with the hardening; isMainFrame is null before 5.0
     val documentScript = documentScript
     val requestUrl = url.substringBefore('#')
@@ -251,6 +310,13 @@ class WebProxyCarrier(
       }
       return fetchDocument(requestUrl, documentScript)
     }
+    // New WebView: one document, so neither a reload nor a prerender gets another
+    if (isMainFrame == true && !isDocumentRequested.compareAndSet(false, true)) {
+      return forbidden()
+    }
+    if (method != null && isMainFrame != true && !isRelayRequest(method, headers.orEmpty())) {
+      return forbidden()
+    }
     return if (address.isAllowedRequest(url)) null else forbidden()
   }
 
@@ -261,7 +327,9 @@ class WebProxyCarrier(
     } catch (e: IOException) {
       null
     }
-    if (html == null) {
+    // Declarative shadow roots hide frames from the hardening, and old WebView runs no script in
+    // frames of another origin
+    if (html == null || html.contains("shadowroot", ignoreCase = true)) {
       UI.post { fail(TdApi.WebProxyCarrierErrorLoadFailed("document")) }
       return forbidden()
     }
@@ -338,7 +406,8 @@ class WebProxyCarrier(
     override fun shouldInterceptRequest(
       view: WebView,
       request: android.webkit.WebResourceRequest
-    ): WebResourceResponse? = intercept(request.url.toString(), request.isForMainFrame)
+    ): WebResourceResponse? = intercept(request.url.toString(), request.isForMainFrame,
+      request.method, request.requestHeaders)
 
     @Deprecated("Deprecated in Java")
     override fun shouldInterceptRequest(view: WebView, url: String): WebResourceResponse? =
@@ -491,6 +560,7 @@ class WebProxyCarrier(
 
     /** The largest message either way, above the 1 MiB frames of tproxy-server */
     const val MAX_MESSAGE_BYTES = 2 * 1024 * 1024
+    const val MAX_BASE64_CHARS = (MAX_MESSAGE_BYTES + 2) / 3 * 4
     const val MAX_QUEUED_MESSAGES = 4096
     const val MAX_QUEUED_BYTES = 8L * 1024 * 1024
     private const val CLOSE_MESSAGE = "{\"t\":\"close\"}"
@@ -500,6 +570,34 @@ class WebProxyCarrier(
     private val PLACEHOLDER = Regex("__[A-Z]+__")
     private val DOCTYPE = Regex("^\\uFEFF?\\s*<!doctype[^>]*>", RegexOption.IGNORE_CASE)
     private val CHARSET = Regex("charset=([^;]+)", RegexOption.IGNORE_CASE)
+    private val PLATFORM = Regex("\\(.*?\\)(?= AppleWebKit/)")
+    private val CHROME_VERSION = Regex("Chrome/(\\d+)[.\\d]*")
+
+    private val RELAY_METHODS = setOf("POST", "DELETE")
+    private val REPORT_TYPES = listOf("application/csp-report", "application/reports+json")
+    private val DEVICE_HINTS = setOf("dpr", "sec-ch-dpr", "viewport-width", "sec-ch-viewport-width",
+      "sec-ch-viewport-height", "width", "sec-ch-width", "device-memory", "sec-ch-device-memory",
+      "rtt", "downlink", "ect", "save-data", "sec-ch-prefers-color-scheme",
+      "sec-ch-prefers-reduced-motion", "sec-ch-prefers-reduced-transparency")
+
+    private fun isRelayRequest(method: String, headers: Map<String, String>): Boolean {
+      // What the standard page of tproxy-server sends after its document: only POST and DELETE,
+      // so that the server never sees a GET that the page's markup makes by a media query or the
+      // density of the screen (a preload by media, an image of srcset), reports of its own CSP,
+      // which name such a choice, or client hints of the device that it asked for
+      return method.uppercase(Locale.ROOT) in RELAY_METHODS && headers.none { (name, value) ->
+        val key = name.lowercase(Locale.ROOT)
+        key in DEVICE_HINTS || key == "content-type" &&
+          REPORT_TYPES.any { value.trim().lowercase(Locale.ROOT).startsWith(it) }
+      }
+    }
+
+    private fun genericUserAgent(original: String): String {
+      // As Chrome's reduced one, the same on every phone: no model, build or minor versions
+      val platform = if ("; wv)" in original) "Linux; Android 10; K; wv" else "Linux; Android 10; K"
+      return original.replaceFirst(PLATFORM, "($platform)")
+        .replace(CHROME_VERSION) { "Chrome/${it.groupValues[1]}.0.0.0" }
+    }
 
     private fun policy(address: CarrierAddress): String {
       // Also for WebSockets; a path matches as a prefix only with a slash at its end
@@ -509,7 +607,8 @@ class WebProxyCarrier(
       return "default-src 'none'; base-uri 'none'; child-src 'none'; " +
         "connect-src $connect; font-src 'none'; form-action 'none'; " +
         "frame-src 'none'; img-src 'none'; manifest-src 'none'; media-src 'none'; " +
-        "object-src 'none'; script-src 'unsafe-inline'; style-src 'none'; worker-src 'none'"
+        "object-src 'none'; script-src 'unsafe-inline'; script-src-attr 'none'; " +
+        "style-src 'none'; worker-src 'none'; require-trusted-types-for 'script'"
     }
 
     private fun readAtMost(input: InputStream, limit: Int): ByteArray? {

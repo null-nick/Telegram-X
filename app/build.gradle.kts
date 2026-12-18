@@ -6,6 +6,7 @@ import com.android.build.api.variant.impl.VariantOutputImpl
 import com.android.build.gradle.tasks.ExternalNativeBuildTask
 import org.gradle.kotlin.dsl.support.uppercaseFirstChar
 import tgx.gradle.*
+import tgx.gradle.source.BinarySource
 import tgx.gradle.source.GitInformationSource
 import tgx.gradle.task.*
 import java.util.*
@@ -42,6 +43,15 @@ val appliedNdkVersion = if (useLegacyNdk) {
   config.build.primaryNdkVersion
 }
 val ndkMinSdkVersion = appliedNdkVersion.ndkVersionToMinSdk()
+// Taken also when only arm ABIs are built, which don't need it, so that the arguments of CMake,
+// which name the folder of its build, don't depend on -Pabi
+val nasm = providers.of(BinarySource::class) {
+  parameters {
+    name.set("nasm")
+    msys2Dir.set(msys2Directory(config.msys2Dir))
+    required.set(globalAbiFilters.any { it == "x86" || it == "x86_64" })
+  }
+}.orNull
 
 val validateGitSetupTask = tasks.register<ValidateGitSetupTask>("validateGitSetup") {
   group = "Setup"
@@ -584,6 +594,8 @@ android {
     }.get()
     buildConfigString("FFMPEG_COMMIT", ffmpegGit.commitHashShort)
     buildConfigString("FFMPEG_COMMIT_URL", ffmpegGit.commitUrl)
+    val ffmpegRelease = layout.projectDirectory.file("jni/third_party/ffmpeg/RELEASE").asFile
+    buildConfigString("FFMPEG_VERSION", requireFile(ffmpegRelease).readText().trim())
 
     // WebP version
 
@@ -592,6 +604,16 @@ android {
     }.get()
     buildConfigString("WEBP_COMMIT", webpGit.commitHashShort)
     buildConfigString("WEBP_COMMIT_URL", webpGit.commitUrl)
+    val webpDecoder = layout.projectDirectory.file("jni/third_party/webp/src/dec/vp8i_dec.h").asFile
+    val webpDecoderHeader = requireFile(webpDecoder).readText()
+    val webpVersion = listOf("MAJ", "MIN", "REV").joinToString(".") { part ->
+      Regex("^#define DEC_${part}_VERSION (\\d+)$", RegexOption.MULTILINE)
+        .find(webpDecoderHeader)
+        ?.groupValues
+        ?.get(1)
+        ?: fatal("WebP version not found!")
+    }
+    buildConfigString("WEBP_VERSION", webpVersion)
 
     // Set application version
 
@@ -643,6 +665,11 @@ android {
 
         buildConfigBool("CALLS_AVAILABLE", !variant.isLegacy)
 
+        val firebaseInstallationIdEnabled =
+          !config.useLegacyFcmToken && "sinceMarshmallow" in findExtraFolders(variant)
+        buildConfigBool("FIREBASE_INSTALLATION_ID_ENABLED", firebaseInstallationIdEnabled)
+        manifestPlaceholders["firebaseInstallationIdEnabled"] = firebaseInstallationIdEnabled
+
         val selectedMinSdk = maxOf(
           variant.minSdk,
           Config.MIN_SDK_VERSION_HUAWEI.takeIf { config.isHuaweiBuild } ?: 0,
@@ -690,6 +717,9 @@ android {
             "-DTGX_ROOT_DIR=${project.isolated.rootProject.projectDirectory.asFile.absoluteFile.invariantSeparatorsPath}",
             "-DFFMPEG_LIBS=${Config.FFMPEG_LIBS.joinToString(";")}"
           )
+          if (nasm != null) {
+            arguments("-DTGX_NASM=${File(nasm).invariantSeparatorsPath}")
+          }
 
           val dirs = mapOf(
             "ANDROIDX_MEDIA_DIR" to layout.buildDirectory.dir(
@@ -1235,6 +1265,7 @@ dependencies {
   flavorImplementation(
     libs.google.play.integrity.legacy,
     libs.google.play.integrity.lollipop,
+    libs.google.play.integrity.marshmallow,
     libs.google.play.integrity.latest
   )
   // ReCaptcha: https://cloud.google.com/recaptcha/docs/release-notes

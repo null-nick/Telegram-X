@@ -217,6 +217,7 @@ import org.thunderdog.challegram.telegram.Tdlib;
 import org.thunderdog.challegram.telegram.TdlibAccount;
 import org.thunderdog.challegram.telegram.TdlibCache;
 import org.thunderdog.challegram.telegram.TdlibManager;
+import org.thunderdog.challegram.telegram.TdlibSendQueue;
 import org.thunderdog.challegram.telegram.TdlibSettingsManager;
 import org.thunderdog.challegram.telegram.TdlibUi;
 import org.thunderdog.challegram.theme.ColorId;
@@ -323,6 +324,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
   TdlibCache.SupergroupDataChangeListener, TdlibCache.BasicGroupDataChangeListener, TdlibCache.SecretChatDataChangeListener,
   TdlibCache.UserDataChangeListener,
   TdlibCache.UserStatusChangeListener,
+  TdlibSendQueue.PreparingListener,
   FactorAnimator.Target,
   StickerSuggestionAdapter.Callback,
   MediaViewDelegate,
@@ -2402,7 +2404,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
             UI.cancel(clearInputRunnable);
             return;
           }
-          executeSendMessageFunctions(functions, sentMessages, isSchedule, done -> UI.post(() -> {
+          executeSendMessageFunctions(chatId, functions, sentMessages, isSchedule, done -> UI.post(() -> {
             // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
             if (!isTimeout[0] && getChatId() == chatId && draftEpoch == sendEpoch) {
               if (inputEditRevision != sendRevision) {
@@ -3950,6 +3952,9 @@ public class MessagesController extends ViewController<MessagesController.Argume
         inputView.setTextChangedSinceChatOpened(true);
       }
       // endregion
+      if (tdlib.sendQueue().isPreparing(chat.id)) {
+        updateInputHint();
+      }
     }
     ignoreDraftLoad = false;
     discardAttachedFiles(false);
@@ -4247,7 +4252,9 @@ public class MessagesController extends ViewController<MessagesController.Argume
   }
 
   public void updateInputHint () {
-    if (inputView != null) {
+    if (inputView != null && chat != null && tdlib.sendQueue().isPreparing(chat.id)) {
+      inputView.setInputPlaceholder(Lang.getString(R.string.PreparingGif), null, 0);
+    } else if (inputView != null) {
       inputView.updateMessageHint(chat, messageThread, getCustomInputPlaceholder(), Config.NEED_SILENT_BROADCAST && silentButton != null ? silentButton.getIsSilent() : tdlib.chatDefaultDisableNotifications(getChatId()));
     }
   }
@@ -5496,6 +5503,9 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
   @Override
   public void destroy () {
+    if (inputView != null) {
+      inputView.cancelKeyboardInsertions();
+    }
     dismissMessageTextSelection();
     // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
     saveDraft();
@@ -11841,6 +11851,9 @@ public class MessagesController extends ViewController<MessagesController.Argume
     }
 
     long chatId = getChatId();
+    // Behind a keyboard GIF, the input isn't held, so what is typed after stays the draft
+    boolean isQueued = tdlib.sendQueue().isWaiting(chatId);
+    boolean clearDraft = clearInput && !isQueued && !isForumTabsAll();
     final @Nullable ReplyInfo replyInfo = allowReply ? (clearInput ? getCurrentReplyId() : obtainReplyTo()) : null;
     final TdApi.InputMessageReplyTo replyTo = replyInfo != null ? replyInfo.toInputMessageReply() : null;
     final TdApi.LinkPreviewOptions linkPreviewOptions = allowLinkPreview ? obtainLinkPreviewOptions(false) : new TdApi.LinkPreviewOptions(
@@ -11867,17 +11880,9 @@ public class MessagesController extends ViewController<MessagesController.Argume
       if (showRestriction(sendButton, RightId.SEND_OTHER_MESSAGES, disabledRes, restrictedRes, restrictedUntilRes)) {
         return;
       }
-      // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
-      content = new TdApi.InputMessageDice(msg.text.trim(), clearInput && !isForumTabsAll());
-      // endregion
+      content = new TdApi.InputMessageDice(msg.text.trim(), clearDraft);
     } else {
-      // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
-      content = new TdApi.InputMessageText(
-        msg,
-        linkPreviewOptions,
-        clearInput && !isForumTabsAll()
-      );
-      // endregion
+      content = new TdApi.InputMessageText(msg, linkPreviewOptions, clearDraft);
     }
 
     boolean forceUpdateOrderOfInstalledStickerSets = Settings.instance().getNewSetting(Settings.SETTING_FLAG_DYNAMIC_ORDER_EMOJI_PACKS);
@@ -11898,7 +11903,10 @@ public class MessagesController extends ViewController<MessagesController.Argume
       return;
     }
 
-    if (clearInput) {
+    if (clearInput && isQueued) {
+      clearInputAfterSend(true, allowReply, replyInfo, allowLinkPreview, topicId, isForumTabsAll());
+    }
+    if (clearInput && !isQueued) {
       final List<TdApi.Message> sentMessages = new ArrayList<>(functions.size());
       // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
       final Object sendEpoch = draftEpoch;
@@ -11907,7 +11915,8 @@ public class MessagesController extends ViewController<MessagesController.Argume
       // endregion
       setIsSendingText(true);
       manager.setSentMessages(sentMessages);
-      executeSendMessageFunctions(functions, sentMessages, finalSendOptions.schedulingState != null, success -> {
+      boolean isSchedule = finalSendOptions.schedulingState != null;
+      executeSendMessageFunctions(chatId, functions, sentMessages, isSchedule, success -> {
         // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
         if (draftEpoch == sendEpoch) {
           if (inputEditRevision == sendRevision) {
@@ -11927,9 +11936,11 @@ public class MessagesController extends ViewController<MessagesController.Argume
         // endregion
       });
     } else {
-      for (TdApi.Function<?> function : functions) {
-        tdlib.client().send(function, tdlib.messageHandler());
-      }
+      tdlib.sendQueue().send(chatId, () -> {
+        for (TdApi.Function<?> function : functions) {
+          tdlib.client().send(function, tdlib.messageHandler());
+        }
+      });
     }
   }
 
@@ -12086,7 +12097,9 @@ public class MessagesController extends ViewController<MessagesController.Argume
     }
   }
 
-  private void executeSendMessageFunctions (List<TdApi.Function<?>> functions, List<TdApi.Message> sentMessages, final boolean isSchedule, RunnableBool onDone) {
+  private void executeSendMessageFunctions (long chatId, List<TdApi.Function<?>> functions,
+                                            List<TdApi.Message> sentMessages,
+                                            final boolean isSchedule, RunnableBool onDone) {
     // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
     if (functions.isEmpty()) {
       onDone.runWithBool(false);
@@ -12096,6 +12109,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
     // endregion
     final int expectedCount = functions.size();
     final int[] sentFunctionsCount = new int[1];
+    final AtomicReference<Runnable> onAllSent = new AtomicReference<>();
 
     Client.ResultHandler handler = new Client.ResultHandler() {
       @Override
@@ -12152,6 +12166,10 @@ public class MessagesController extends ViewController<MessagesController.Argume
           }
         }
         if (done) {
+          Runnable onSent = onAllSent.getAndSet(null);
+          if (onSent != null) {
+            onSent.run();
+          }
           int sentMessagesCount = sentMessages.size();
           if (sentMessagesCount > 0) {
             for (int i = sentMessagesCount - 1; i >= 0; i--) {
@@ -12164,7 +12182,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
             // endregion
             tdlib.ui().post(() -> {
               // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
-              if (draftEpoch != sendEpoch || isDestroyed()) {
+              if (draftEpoch != sendEpoch || isDestroyed() || getChatId() != chatId) {
                 if (parsedMessages != null) {
                   for (TGMessage message : parsedMessages) {
                     message.onDestroy();
@@ -12193,7 +12211,10 @@ public class MessagesController extends ViewController<MessagesController.Argume
         }
       }
     };
-    tdlib.client().send(functions.get(0), handler);
+    tdlib.sendQueue().send(chatId, onSent -> {
+      onAllSent.set(onSent);
+      tdlib.client().send(functions.get(0), handler);
+    });
   }
 
   public void sendContact (TdApi.User user, boolean allowReply, TdApi.MessageSendOptions initialSendOptions) {
@@ -12301,9 +12322,11 @@ public class MessagesController extends ViewController<MessagesController.Argume
       return;
     }
     closeSentReply(replyInfo);
-    for (TdApi.Function<?> function : functions) {
-      tdlib.client().send(function, tdlib.messageHandler());
-    }
+    tdlib.sendQueue().send(getChatId(), () -> {
+      for (TdApi.Function<?> function : functions) {
+        tdlib.client().send(function, tdlib.messageHandler());
+      }
+    });
   }
 
   private List<TdApi.Function<?>> getSendMusicFunctions (View view, List<MediaBottomFilesController.MusicEntry> musicFiles, boolean needGroupMedia, boolean allowReply, @Nullable TdApi.FormattedText lastFileCaption, TdApi.MessageSendOptions initialSendOptions) {
@@ -12575,15 +12598,18 @@ public class MessagesController extends ViewController<MessagesController.Argume
       return;
     }
     final ReplyInfo replyInfo = allowReply ? obtainReplyTo() : null;
+    final long chatId = getChatId();
     sendFiles(
       view, paths, null, needGroupMedia, replyInfo, null, initialSendOptions, musicFunctions,
       functions -> {
         if (functions == null) {
           return;
         }
-        for (TdApi.Function<?> function : functions) {
-          tdlib.client().send(function, tdlib.messageHandler());
-        }
+        tdlib.sendQueue().send(chatId, () -> {
+          for (TdApi.Function<?> function : functions) {
+            tdlib.client().send(function, tdlib.messageHandler());
+          }
+        });
       }
     );
   }
@@ -12858,9 +12884,11 @@ public class MessagesController extends ViewController<MessagesController.Argume
       }
       List<TdApi.Function<?>> functions = TD.toFunctions(chatId, topicId, replyTo, finalSendOptions, inputContent, needGroupMedia);
       UI.post(() -> {
-        for (TdApi.Function<?> function : functions) {
-          tdlib.client().send(function, tdlib.messageHandler());
-        }
+        tdlib.sendQueue().send(chatId, () -> {
+          for (TdApi.Function<?> function : functions) {
+            tdlib.client().send(function, tdlib.messageHandler());
+          }
+        });
       });
     });
 
@@ -13154,7 +13182,15 @@ public class MessagesController extends ViewController<MessagesController.Argume
 
   // Updates (new)
 
+  @Override
+  public void onPreparingChanged (long chatId, boolean isPreparing) {
+    if (chat != null && chat.id == chatId) {
+      updateInputHint();
+    }
+  }
+
   public void subscribeToUpdates (long chatId) {
+    tdlib.sendQueue().addPreparingListener(chatId, this);
     tdlib.listeners().subscribeToChatUpdates(chatId, this);
     tdlib.singleUnreadReactionsManager().subscribeToUnreadSingleReactionUpdates(chatId, this);
     if (chatId != getHeaderChatId()) {
@@ -13189,6 +13225,7 @@ public class MessagesController extends ViewController<MessagesController.Argume
   }
 
   public void unsubscribeFromUpdates (long chatId) {
+    tdlib.sendQueue().removePreparingListener(chatId, this);
     tdlib.listeners().unsubscribeFromChatUpdates(chatId, this);
     tdlib.singleUnreadReactionsManager().unsubscribeFromUnreadSingleReactionUpdates(chatId, this);
     if (chatId != getHeaderChatId()) {

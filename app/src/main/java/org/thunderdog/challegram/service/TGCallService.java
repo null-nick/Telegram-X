@@ -108,10 +108,12 @@ import java.lang.reflect.Method;
 import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicReference;
 
 import me.vkryl.core.StringUtils;
 import me.vkryl.core.lambda.Filter;
 import me.vkryl.core.lambda.RunnableBool;
+import me.vkryl.core.lambda.RunnableData;
 import tgx.td.ChatId;
 
 public class TGCallService extends Service implements
@@ -187,7 +189,7 @@ public class TGCallService extends Service implements
     builder
       .setContentTitle(Lang.getString(R.string.VoipBranding))
       .setSmallIcon(CALL_ICON_RES)
-      .setContentIntent(PendingIntent.getActivity(UI.getContext(),
+      .setContentIntent(TdlibNotificationUtils.newActivityIntent(
         Intents.REQUEST_CODE_CALL_SCREEN, Intents.valueOfCallInApp(false),
         PendingIntent.FLAG_ONE_SHOT | Intents.mutabilityFlags(false)));
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -408,7 +410,11 @@ public class TGCallService extends Service implements
     }
     Log.v(Log.TAG_VOIP, "TGCallService.onCreate");
     callInitialized = true;
-    opusDnnWeights = VoIP.readOpusDnnWeightsInBackground();
+    opusDnnWeights = VoIP.readOpusDnnWeightsInBackground(weights -> {
+      if (opusDnnWeights == weights) {
+        checkInitiated();
+      }
+    });
     AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
     try {
       if (cpuWakelock == null) {
@@ -602,7 +608,8 @@ public class TGCallService extends Service implements
           .setAction("RATE_CALL_" + call.id)
           .putExtra("account_id", tdlib.id())
           .putExtra("call_id", call.id)
-          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP), Intents.mutabilityFlags(false)).send();
+          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP),
+          PendingIntent.FLAG_ONE_SHOT | Intents.mutabilityFlags(false)).send();
       } catch (Throwable t) {
         Log.e(Log.TAG_VOIP, "Error starting rate activity", t);
       }
@@ -1003,8 +1010,13 @@ public class TGCallService extends Service implements
       builder = new Notification.Builder(this);
     }
 
+    Intent endIntent = new Intent();
+    Intents.secureIntent(endIntent, false);
+    endIntent.setAction(Intents.ACTION_END_CALL);
+    PendingIntent endCall = TdlibNotificationUtils.newBroadcastIntent(
+      Intents.REQUEST_CODE_CALL_END, endIntent, Intents.mutabilityFlags(false));
     int titleRes = call.isOutgoing ? R.string.CallOngoingOutgoing : R.string.CallOngoingIncoming;
-    boolean isCallStyle = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S;
+    boolean isCallStyle = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && endCall != null;
     String microphoneOff = isMicrophoneOff ? Lang.getString(R.string.VoipMicrophoneOff) : null;
     if (isCallStyle) {
       builder
@@ -1017,21 +1029,15 @@ public class TGCallService extends Service implements
     }
     builder
       .setSmallIcon(CALL_ICON_RES)
-      .setContentIntent(newCallScreenIntent());
+      .setContentIntent(newCallScreenIntent(null));
     if (tdlib.context().isMultiUser()) {
       String shortName = tdlib.accountShortName();
       if (shortName != null) {
         builder.setSubText(shortName);
       }
     }
-    PendingIntent endCall = null;
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
-      Intent endIntent = new Intent();
-      Intents.secureIntent(endIntent, false);
-      endIntent.setAction(Intents.ACTION_END_CALL);
-      endCall = PendingIntent.getBroadcast(this, Intents.REQUEST_CODE_CALL_END, endIntent,
-        Intents.mutabilityFlags(false));
-      if (!isCallStyle) {
+      if (!isCallStyle && endCall != null) {
         builder.addAction(R.drawable.round_call_end_24_white, Lang.getString(R.string.VoipEndCall),
           endCall);
       }
@@ -1057,7 +1063,7 @@ public class TGCallService extends Service implements
     if (bitmap != null) {
       builder.setLargeIcon(bitmap);
     }
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isCallStyle) {
       android.app.Person caller = TdlibNotificationUtils.newCallPerson(tdlib, user, false, bitmap);
       builder.setStyle(Notification.CallStyle.forOngoingCall(caller, endCall)
         .setIsVideo(call.isVideo));
@@ -1170,6 +1176,7 @@ public class TGCallService extends Service implements
   private Notification incomingNotification;
   private boolean isIncomingNotificationQuiet;
   private boolean incomingNotificationLocked, incomingNotificationPhoneLocked;
+  private boolean isIncomingIntentRefused;
 
   private boolean isPhoneLocked () {
     KeyguardManager keyguard = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
@@ -1230,7 +1237,37 @@ public class TGCallService extends Service implements
     boolean isPhoneLocked = isLocked && isPhoneLocked();
     incomingNotificationLocked = isLocked;
     incomingNotificationPhoneLocked = isPhoneLocked;
-    boolean isCallStyle = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S;
+    Intent endIntent = new Intent();
+    Intents.secureIntent(endIntent, false);
+    endIntent.setAction(Intents.ACTION_DECLINE_CALL);
+    if (tdlib != null && call != null) {
+      endIntent.putExtra(Intents.KEY_ACCOUNT_ID, tdlib.id());
+      endIntent.putExtra(Intents.KEY_CALL_ID, call.id);
+    }
+    PendingIntent declineAction = TdlibNotificationUtils.newBroadcastIntent(
+      Intents.REQUEST_CODE_CALL_DECLINE, endIntent,
+      PendingIntent.FLAG_ONE_SHOT | Intents.mutabilityFlags(false));
+    boolean hasMicrophone = ContextCompat.checkSelfPermission(this,
+      Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    AtomicReference<SecurityException> refusal = new AtomicReference<>();
+    PendingIntent answerAction;
+    if (isLocked) {
+      answerAction = newCallScreenIntent(refusal::set);
+    } else if (!hasMicrophone) {
+      // Only an activity asks for the microphone. Not one-shot: the notification isn't posted
+      // again while it rings
+      int flags = PendingIntent.FLAG_UPDATE_CURRENT | Intents.mutabilityFlags(false);
+      answerAction = TdlibNotificationUtils.newActivityIntent(Intents.REQUEST_CODE_CALL_ANSWER,
+        Intents.valueOfAnswerCall(tdlib.id(), call.id), flags, refusal::set);
+    } else {
+      Intent answerIntent = new Intent();
+      Intents.secureIntent(answerIntent, false);
+      answerIntent.setAction(Intents.ACTION_ANSWER_CALL);
+      answerAction = TdlibNotificationUtils.newBroadcastIntent(Intents.REQUEST_CODE_CALL_ANSWER,
+        answerIntent, PendingIntent.FLAG_ONE_SHOT | Intents.mutabilityFlags(false), refusal::set);
+    }
+    boolean isCallStyle = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+      declineAction != null && answerAction != null;
     String lockedText = isPhoneLocked ? Lang.getString(R.string.CallTapToSeeCaller) :
       isLocked ? Lang.getString(R.string.CallUnlockToAnswer) : null;
     if (isCallStyle) {
@@ -1246,56 +1283,31 @@ public class TGCallService extends Service implements
     }
     builder
       .setSmallIcon(CALL_ICON_RES)
-      .setContentIntent(newCallScreenIntent());
+      .setContentIntent(newCallScreenIntent(null));
     if (tdlib.context().isMultiUser()) {
       String shortName = tdlib.accountShortName();
       if (shortName != null) {
         builder.setSubText(shortName);
       }
     }
-    PendingIntent declineAction = null, answerAction = null;
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
-      Intent endIntent = new Intent();
-      Intents.secureIntent(endIntent, false);
-      endIntent.setAction(Intents.ACTION_DECLINE_CALL);
-      if (tdlib != null && call != null) {
-        endIntent.putExtra(Intents.KEY_ACCOUNT_ID, tdlib.id());
-        endIntent.putExtra(Intents.KEY_CALL_ID, call.id);
-      }
-      CharSequence endTitle = Lang.getString(R.string.DeclineCall);
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-        endTitle = new SpannableString(endTitle);
-        ((SpannableString) endTitle).setSpan(new ForegroundColorSpan(Theme.getColor(ColorId.circleButtonNegative)), 0, endTitle.length(), 0);
-      }
-      declineAction = PendingIntent.getBroadcast(this, Intents.REQUEST_CODE_CALL_DECLINE, endIntent,
-        PendingIntent.FLAG_ONE_SHOT | Intents.mutabilityFlags(false));
-      if (!isCallStyle) {
+      if (!isCallStyle && declineAction != null) {
+        CharSequence endTitle = Lang.getString(R.string.DeclineCall);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+          endTitle = new SpannableString(endTitle);
+          ((SpannableString) endTitle).setSpan(new ForegroundColorSpan(
+            Theme.getColor(ColorId.circleButtonNegative)), 0, endTitle.length(), 0);
+        }
         builder.addAction(R.drawable.round_call_end_24_white, endTitle, declineAction);
       }
-      Intent answerIntent = new Intent();
-      Intents.secureIntent(answerIntent, false);
-      answerIntent.setAction(Intents.ACTION_ANSWER_CALL);
-      CharSequence answerTitle =
-        Lang.getString(isLocked ? R.string.CallUnlock : R.string.AnswerCall);
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-        answerTitle = new SpannableString(answerTitle);
-        ((SpannableString) answerTitle).setSpan(new ForegroundColorSpan(Theme.getColor(ColorId.circleButtonPositive)), 0, answerTitle.length(), 0);
-      }
-      boolean hasMicrophone = ContextCompat.checkSelfPermission(this,
-        Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
-      if (isLocked) {
-        answerAction = newCallScreenIntent();
-      } else if (!hasMicrophone) {
-        // Only an activity asks for the microphone. Not one-shot: the notification isn't posted
-        // again while it rings
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT | Intents.mutabilityFlags(false);
-        answerAction = PendingIntent.getActivity(UI.getContext(), Intents.REQUEST_CODE_CALL_ANSWER,
-          Intents.valueOfAnswerCall(tdlib.id(), call.id), flags);
-      } else {
-        answerAction = PendingIntent.getBroadcast(this, Intents.REQUEST_CODE_CALL_ANSWER,
-          answerIntent, PendingIntent.FLAG_ONE_SHOT | Intents.mutabilityFlags(false));
-      }
-      if (!isCallStyle && !isPhoneLocked) {
+      if (!isCallStyle && !isPhoneLocked && answerAction != null) {
+        CharSequence answerTitle =
+          Lang.getString(isLocked ? R.string.CallUnlock : R.string.AnswerCall);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+          answerTitle = new SpannableString(answerTitle);
+          ((SpannableString) answerTitle).setSpan(new ForegroundColorSpan(
+            Theme.getColor(ColorId.circleButtonPositive)), 0, answerTitle.length(), 0);
+        }
         builder.addAction(R.drawable.round_call_24_white, answerTitle, answerAction);
       }
       builder.setPriority(
@@ -1315,8 +1327,8 @@ public class TGCallService extends Service implements
       if (!isIncomingNotificationQuiet) {
         Intent screen = Intents.valueOfCall(tdlib.id(), call.id);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | Intents.mutabilityFlags(false);
-        builder.setFullScreenIntent(PendingIntent.getActivity(this,
-          Intents.REQUEST_CODE_CALL_FULL_SCREEN, screen, flags), true);
+        builder.setFullScreenIntent(TdlibNotificationUtils.newActivityIntent(
+          Intents.REQUEST_CODE_CALL_FULL_SCREEN, screen, flags, refusal::set), true);
       }
     }
     Bitmap bitmap = user != null && !isLocked ?
@@ -1326,7 +1338,7 @@ public class TGCallService extends Service implements
     if (bitmap != null) {
       builder.setLargeIcon(bitmap);
     }
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isCallStyle) {
       // Only this style rings at the volume of calls, others at that of notifications whatever
       // their channel says (restrict_audio_attributes_call of AOSP)
       android.app.Person caller =
@@ -1355,7 +1367,16 @@ public class TGCallService extends Service implements
       return true;
     }
     cancelForegroundPlaceholder();
-    tdlib.settings().forgetCallProblems();
+    // Once a ring: its quiet posts don't ask for the full-screen intent again
+    if (!isIncomingIntentRefused) {
+      SecurityException refused = refusal.get();
+      if (refused != null) {
+        isIncomingIntentRefused = true;
+        tdlib.settings().trackCallProblem(refused, ChatId.fromUserId(call.userId));
+      } else {
+        tdlib.settings().forgetCallProblems();
+      }
+    }
     return true;
   }
 
@@ -1587,13 +1608,14 @@ public class TGCallService extends Service implements
     }
   }
 
-  private PendingIntent newCallScreenIntent () {
+  @Nullable
+  private PendingIntent newCallScreenIntent (@Nullable RunnableData<SecurityException> onRefused) {
     // Extras don't make another pending intent, so an earlier call's are replaced. Not one-shot:
     // a notification that rings isn't posted again once the screen is left
     Intent intent = Intents.valueOfCall(tdlib.id(), call.id);
     int flags = PendingIntent.FLAG_UPDATE_CURRENT | Intents.mutabilityFlags(false);
-    return PendingIntent.getActivity(UI.getContext(), Intents.REQUEST_CODE_CALL_SCREEN, intent,
-      flags);
+    return TdlibNotificationUtils.newActivityIntent(Intents.REQUEST_CODE_CALL_SCREEN, intent,
+      flags, onRefused);
   }
 
   private void bringCallToFront () {
@@ -1626,7 +1648,7 @@ public class TGCallService extends Service implements
       stopForegroundOfCall();
     }
     incomingNotification = ongoingCallNotification = null;
-    isAppRinging = isNotificationRinging = isShownByCallManager = false;
+    isAppRinging = isNotificationRinging = isShownByCallManager = isIncomingIntentRefused = false;
     if (ringtonePlayer != null) {
       ringtonePlayer.stop();
       ringtonePlayer.release();
@@ -1942,6 +1964,10 @@ public class TGCallService extends Service implements
     }
 
     if (call == null || call.state.getConstructor() != TdApi.CallStateReady.CONSTRUCTOR || !callInitialized || tdlib == null) {
+      return;
+    }
+    if (opusDnnWeights != null && !opusDnnWeights.isDone()) {
+      // Again when they're read, see initCall
       return;
     }
 

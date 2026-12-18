@@ -26,6 +26,7 @@ import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.drawable.Drawable;
+import android.os.BadParcelableException;
 import android.os.Build;
 import android.text.TextPaint;
 
@@ -70,6 +71,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import me.vkryl.core.StringUtils;
+import me.vkryl.core.lambda.RunnableData;
 import tgx.bridge.DeviceTokenRetriever;
 import tgx.bridge.TokenRetrieverListener;
 import tgx.td.ChatId;
@@ -345,23 +347,45 @@ public class TdlibNotificationUtils {
   }
 
   @Nullable
-  static PendingIntent newActivityIntent (int requestCode, Intent intent, int flags) {
-    // MIUI and HyperOS throw when the app has too many of them
+  public static PendingIntent newActivityIntent (int requestCode, Intent intent, int flags) {
+    return newActivityIntent(requestCode, intent, flags, null);
+  }
+
+  @Nullable
+  public static PendingIntent newActivityIntent (int requestCode, Intent intent, int flags,
+    @Nullable RunnableData<SecurityException> onRefused) {
+    // MIUI and HyperOS throw SecurityException when the app has too many of them
     try {
       return PendingIntent.getActivity(AppContext.get(), requestCode, intent, flags);
-    } catch (Throwable t) {
-      Log.e("Unable to create activity intent", t);
+    } catch (SecurityException e) {
+      Log.e("Unable to create activity intent", e);
+      if (onRefused != null) {
+        onRefused.runWithData(e);
+      }
       return null;
     }
   }
 
   @Nullable
   static PendingIntent newBroadcastIntent (int requestCode, Intent intent) {
-    int flags = Intents.mutabilityFlags(true);
+    return newBroadcastIntent(requestCode, intent, Intents.mutabilityFlags(true));
+  }
+
+  @Nullable
+  public static PendingIntent newBroadcastIntent (int requestCode, Intent intent, int flags) {
+    return newBroadcastIntent(requestCode, intent, flags, null);
+  }
+
+  @Nullable
+  public static PendingIntent newBroadcastIntent (int requestCode, Intent intent, int flags,
+    @Nullable RunnableData<SecurityException> onRefused) {
     try {
       return PendingIntent.getBroadcast(AppContext.get(), requestCode, intent, flags);
-    } catch (Throwable t) {
-      Log.e("Unable to create broadcast intent", t);
+    } catch (SecurityException e) {
+      Log.e("Unable to create broadcast intent", e);
+      if (onRefused != null) {
+        onRefused.runWithData(e);
+      }
       return null;
     }
   }
@@ -490,6 +514,7 @@ public class TdlibNotificationUtils {
   }
 
   @RequiresApi(Build.VERSION_CODES.R)
+  @Nullable
   private static List<android.content.pm.ShortcutInfo> findShortcuts (Context context, int flags) {
     android.content.pm.ShortcutManager manager =
       context.getSystemService(android.content.pm.ShortcutManager.class);
@@ -497,10 +522,15 @@ public class TdlibNotificationUtils {
       return manager.getShortcuts(flags);
     } catch (IllegalStateException e) {
       return Collections.emptyList();
+    } catch (BadParcelableException e) {
+      // Some firmwares send shortcuts that their own framework can't read back
+      Log.e("Unable to read the shortcuts of notifications", e);
+      return null;
     }
   }
 
   @RequiresApi(Build.VERSION_CODES.R)
+  @Nullable
   private static List<android.content.pm.ShortcutInfo> findShortcuts (Context context) {
     return findShortcuts(context, android.content.pm.ShortcutManager.FLAG_MATCH_DYNAMIC |
       android.content.pm.ShortcutManager.FLAG_MATCH_CACHED);
@@ -509,7 +539,11 @@ public class TdlibNotificationUtils {
   @RequiresApi(Build.VERSION_CODES.R)
   @Nullable
   private static android.content.pm.ShortcutInfo findShortcut (Context context, String id) {
-    for (android.content.pm.ShortcutInfo shortcut : findShortcuts(context)) {
+    List<android.content.pm.ShortcutInfo> shortcuts = findShortcuts(context);
+    if (shortcuts == null) {
+      return null;
+    }
+    for (android.content.pm.ShortcutInfo shortcut : shortcuts) {
       if (id.equals(shortcut.getId())) {
         return shortcut;
       }
@@ -520,8 +554,12 @@ public class TdlibNotificationUtils {
   @RequiresApi(Build.VERSION_CODES.R)
   static boolean hasPlaceForShortcut (Context context, String shortcutId, int keptPlaces) {
     // Over the limit a push removes the oldest dynamic shortcut, an uncached one with its channels
+    List<android.content.pm.ShortcutInfo> shortcuts = findShortcuts(context);
+    if (shortcuts == null) {
+      return false;
+    }
     int dynamicCount = 0;
-    for (android.content.pm.ShortcutInfo shortcut : findShortcuts(context)) {
+    for (android.content.pm.ShortcutInfo shortcut : shortcuts) {
       if (shortcut.isDynamic()) {
         if (shortcutId.equals(shortcut.getId())) {
           return true;
@@ -590,12 +628,16 @@ public class TdlibNotificationUtils {
     // Local ids of chats restart after a log out, so they would open other chats
     String prefix = makeShortcutIdPrefix(tdlib.id(), false);
     String customPrefix = makeShortcutIdPrefix(tdlib.id(), true);
-    List<String> shortcutIds = new ArrayList<>();
-    List<String> pinnedIds = new ArrayList<>();
-    for (android.content.pm.ShortcutInfo shortcut : findShortcuts(AppContext.get(),
+    List<android.content.pm.ShortcutInfo> shortcuts = findShortcuts(AppContext.get(),
       android.content.pm.ShortcutManager.FLAG_MATCH_DYNAMIC |
         android.content.pm.ShortcutManager.FLAG_MATCH_CACHED |
-        android.content.pm.ShortcutManager.FLAG_MATCH_PINNED)) {
+        android.content.pm.ShortcutManager.FLAG_MATCH_PINNED);
+    if (shortcuts == null) {
+      return;
+    }
+    List<String> shortcutIds = new ArrayList<>();
+    List<String> pinnedIds = new ArrayList<>();
+    for (android.content.pm.ShortcutInfo shortcut : shortcuts) {
       String shortcutId = shortcut.getId();
       if (!shortcutId.startsWith(prefix) && !shortcutId.startsWith(customPrefix)) {
         continue;

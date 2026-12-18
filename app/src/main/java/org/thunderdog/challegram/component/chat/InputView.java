@@ -17,6 +17,7 @@ package org.thunderdog.challegram.component.chat;
 import android.content.ClipDescription;
 import android.content.Context;
 import android.content.res.TypedArray;
+import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -62,6 +63,7 @@ import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.StringRes;
 import androidx.core.view.inputmethod.InputConnectionCompat;
+import androidx.core.view.inputmethod.InputContentInfoCompat;
 
 import org.drinkless.tdlib.TdApi;
 
@@ -93,18 +95,21 @@ import org.thunderdog.challegram.emoji.EmojiInfo;
 import org.thunderdog.challegram.emoji.EmojiSpan;
 import org.thunderdog.challegram.emoji.EmojiUpdater;
 import org.thunderdog.challegram.emoji.PreserveCustomEmojiFilter;
+import org.thunderdog.challegram.filegen.GifGenerationInfo;
 import org.thunderdog.challegram.filegen.PhotoGenerationInfo;
 import org.thunderdog.challegram.helper.FoundUrls;
 import org.thunderdog.challegram.helper.InlineSearchContext;
 import org.thunderdog.challegram.helper.editable.EditableHelper;
 import org.thunderdog.challegram.loader.ComplexReceiver;
 import org.thunderdog.challegram.navigation.LocaleChanger;
+import org.thunderdog.challegram.navigation.NavigationStack;
 import org.thunderdog.challegram.navigation.RtlCheckListener;
 import org.thunderdog.challegram.navigation.TooltipOverlayView;
 import org.thunderdog.challegram.navigation.ViewController;
 import org.thunderdog.challegram.receiver.RefreshRateLimiter;
 import org.thunderdog.challegram.telegram.RightId;
 import org.thunderdog.challegram.telegram.Tdlib;
+import org.thunderdog.challegram.telegram.TdlibSendQueue;
 import org.thunderdog.challegram.theme.ColorId;
 import org.thunderdog.challegram.theme.Theme;
 import org.thunderdog.challegram.theme.ThemeDelegate;
@@ -135,11 +140,15 @@ import org.thunderdog.challegram.widget.InputWrapperWrapper;
 import org.thunderdog.challegram.widget.NoClipEditText;
 import org.thunderdog.challegram.widget.PopupLayout;
 
+import java.io.File;
 import java.io.InputStream;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import me.vkryl.android.AnimatorUtils;
@@ -151,8 +160,10 @@ import me.vkryl.android.text.CodePointCountFilter;
 import me.vkryl.android.util.SingleViewProvider;
 import me.vkryl.android.util.ViewProvider;
 import me.vkryl.core.BitwiseUtils;
+import me.vkryl.core.FileUtils;
 import me.vkryl.core.StringUtils;
 import me.vkryl.core.lambda.Destroyable;
+import me.vkryl.core.lambda.RunnableData;
 
 import tgx.td.ChatId;
 import tgx.td.Td;
@@ -1221,7 +1232,10 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
       return;
     int after = selection.start + emoji.length();
     SpannableString s = new SpannableString(emoji);
-    s.setSpan(Emoji.instance().newSpan(emoji, null), 0, s.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+    final EmojiSpan span = Emoji.instance().newSpan(emoji, null);
+    if (span != null) {
+      s.setSpan(span, 0, s.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
     if (selection.isEmpty()) {
       getText().insert(selection.start, s);
     } else {
@@ -1777,10 +1791,31 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
           chatId, viewTopic, needMenu, sendController.getMessageTopicId(replyInfo));
         boolean silent = sendController.obtainSilentMode();
         // endregion
+        // No slot behind the menu of scheduling: dismissed, it would hold what is sent after
+        TdlibSendQueue.Slot sendSlot = needMenu ? null :
+          tdlib.sendQueue().reserve(chatId, mediaType == MediaType.GIF);
+        // The permission lasts while inputContentInfo is referenced, at least until it's sent
+        KeyboardInsertion insertion = new KeyboardInsertion(sendSlot,
+          needPermission ? inputContentInfo : null);
+        keyboardInsertions.add(insertion);
+        Runnable cancelSend = insertion::cancelSend;
 
         Background.instance().post(() -> {
+          if (insertion.isCancelled) {
+            cancelSend.run();
+            return;
+          }
+          File gifCopy = mediaType == MediaType.GIF && GifGenerationInfo.canEncode() ?
+            GifGenerationInfo.copyKeyboardGif(uri, timestamp) : null;
+          Uri readUri = gifCopy != null ? Uri.fromFile(gifCopy) : uri;
+          Runnable cancel = () -> {
+            if (gifCopy != null) {
+              FileUtils.delete(gifCopy, false);
+            }
+            cancelSend.run();
+          };
           int imageWidth, imageHeight;
-          try (InputStream is = UI.getContext().getContentResolver().openInputStream(uri)) {
+          try (InputStream is = UI.getContext().getContentResolver().openInputStream(readUri)) {
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inJustDecodeBounds = true;
             BitmapFactory.decodeStream(is, null, opts);
@@ -1788,80 +1823,130 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
             imageHeight = opts.outHeight;
           } catch (Throwable t) {
             Log.e("Unable to read image", t);
+            cancel.run();
             return;
           }
           if (imageWidth == 0 || imageHeight == 0) {
             Log.e("Unknown image bounds, aborting");
+            cancel.run();
             return;
           }
           String path = uri.toString();
           boolean isAnimatedGif = true;
           if (mediaType == MediaType.GIF) {
-            try (InputStream is = UI.getContext().getContentResolver().openInputStream(uri)) {
+            try (InputStream is = UI.getContext().getContentResolver().openInputStream(readUri)) {
               isAnimatedGif = U.isAnimatedGIF(is);
             } catch (Throwable t) {
               Log.e("Unable to read GIF", t);
               isAnimatedGif = false;
             }
           }
-          final TdApi.InputMessageContent content;
           final boolean isSecretChat = ChatId.isSecret(chatId);
-          if (mediaType == MediaType.GIF && isAnimatedGif) {
+          final boolean isAnimation = mediaType == MediaType.GIF && isAnimatedGif;
+          final GifGenerationInfo.KeyboardGif keyboardGif = isAnimation && gifCopy != null ?
+            GifGenerationInfo.newKeyboardGif(uri, gifCopy, timestamp, isSecretChat) : null;
+          insertion.gif = keyboardGif;
+          if (keyboardGif == null && gifCopy != null) {
+            FileUtils.delete(gifCopy, false);
+          }
+          final TdApi.InputMessageContent content, fallback;
+          if (isAnimation) {
             TdApi.InputFileGenerated generated = TD.newGeneratedFile(null, path, 0, timestamp);
-            content = tdlib.filegen().createThumbnail(new TdApi.InputMessageAnimation(new TdApi.InputAnimation(generated, null, null, 0, imageWidth, imageHeight), null, false, false), isSecretChat);
-          } else if ((mediaType != MediaType.JPEG && (mediaType == MediaType.WEBP || path.contains("sticker") || Math.max(imageWidth, imageHeight) <= 512))) {
-            TdApi.InputFileGenerated generated = PhotoGenerationInfo.newFile(path, 0, timestamp, true, 512);
-            content = tdlib.filegen().createThumbnail(new TdApi.InputMessageSticker(new TdApi.InputSticker(generated, null, imageWidth, imageHeight), null), isSecretChat);
+            TdApi.InputMessageContent animation = tdlib.filegen().createThumbnail(
+              new TdApi.InputMessageAnimation(new TdApi.InputAnimation(generated, null, null, 0,
+                imageWidth, imageHeight), null, false, false),
+              isSecretChat
+            );
+            content = keyboardGif != null ? keyboardGif.getContent() : animation;
+            fallback = animation;
           } else {
-            TdApi.InputFileGenerated generated = PhotoGenerationInfo.newFile(path, 0, timestamp, false, PhotoGenerationInfo.preferredResolutionLimit());
-            content = tdlib.filegen().createThumbnail(new TdApi.InputMessagePhoto(new TdApi.InputPhoto(generated, null, null, null, imageWidth, imageHeight), null, false, null, false), isSecretChat);
+            boolean isSticker = mediaType != MediaType.JPEG && (mediaType == MediaType.WEBP ||
+              path.contains("sticker") || Math.max(imageWidth, imageHeight) <= 512);
+            boolean isTransparentSticker = !isSticker && mediaType != MediaType.JPEG &&
+              isTransparentImage(uri, imageWidth, imageHeight);
+            TdApi.InputMessageContent sticker = null, photo = null;
+            if (isSticker || isTransparentSticker) {
+              TdApi.InputFileGenerated generated = PhotoGenerationInfo.newFile(path, 0, timestamp,
+                true, 512);
+              sticker = tdlib.filegen().createThumbnail(new TdApi.InputMessageSticker(
+                new TdApi.InputSticker(generated, null, imageWidth, imageHeight), null
+              ), isSecretChat);
+            }
+            if (!isSticker) {
+              TdApi.InputFileGenerated generated = PhotoGenerationInfo.newFile(path, 0, timestamp,
+                false, PhotoGenerationInfo.preferredResolutionLimit());
+              photo = tdlib.filegen().createThumbnail(new TdApi.InputMessagePhoto(
+                new TdApi.InputPhoto(generated, null, null, null, imageWidth, imageHeight), null,
+                false, null, false
+              ), isSecretChat);
+            }
+            content = sticker != null ? sticker : photo;
+            fallback = isTransparentSticker ? photo : null;
           }
 
-          UI.post(() -> {
-            // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
-            if (!canSendImeContent(sendContext, content)) {
-            // endregion
+          UI.post(() -> afterNavigation(sendController, () -> {
+            if (insertion.isCancelled || !isChatOpen(sendController, chatId, viewTopic)) {
+              cancel.run();
               return;
             }
-            if (needMenu) {
-              // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
-              tdlib.ui().showScheduleOptions(sendController, chatId, false,
-              // endregion
-                (sendOptions, disableMarkdown) -> {
-                  // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
-                  // The picker is another asynchronous boundary; do not send from a stale view.
-                  if (!canSendImeContent(sendContext, content)) {
+            boolean isFallback = fallback != null &&
+              tdlib.getRestrictionText(chat, content) != null;
+            TdApi.InputMessageContent message = isFallback ? fallback : content;
+            if (!canSendImeContent(sendContext, message)) {
+              cancel.run();
+              return;
+            }
+            RunnableData<TdApi.MessageSendOptions> send = sendOptions -> {
+              if (isFallback || !isAnimation) {
+                if (gifCopy != null) {
+                  FileUtils.delete(gifCopy, false);
+                }
+                insertion.finish();
+                tdlib.sendMessage(sendSlot, chatId, sendContext.outgoingTopic, replyTo, sendOptions, message);
+                return;
+              }
+              // A GIF that can't be encoded goes as it is, after the GIFs before it
+              tdlib.filegen().generateBeforeSending(keyboardGif, isSecretChat,
+                encoding -> UI.post(() -> afterNavigation(sendController, () -> {
+                  TdApi.InputMessageContent encoded = encoding != null ? encoding.content : fallback;
+                  if (insertion.isCancelled ||
+                    !isChatOpen(sendController, chatId, viewTopic) ||
+                    !canSendImeContent(sendContext, encoded)) {
+                    if (encoding != null) {
+                      tdlib.filegen().discardGenerated(encoding.generated);
+                    }
+                    cancelSend.run();
                     return;
                   }
-                  // endregion
-                  TdApi.MessageSendOptions finalSendOptions = Td.newSendOptions(
+                  insertion.finish();
+                  tdlib.sendMessage(sendSlot, chatId, sendContext.outgoingTopic, replyTo,
+                    sendOptions, encoded);
+                }))
+              );
+            };
+            if (needMenu) {
+              tdlib.ui().showScheduleOptions(sendController, chatId, false,
+                (sendOptions, disableMarkdown) -> {
+                  if (insertion.isCancelled ||
+                    !isChatOpen(sendController, chatId, viewTopic) ||
+                    !canSendImeContent(sendContext, message)) {
+                    cancel.run();
+                    return;
+                  }
+                  send.runWithData(Td.newSendOptions(
                     sendOptions,
-                    // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
                     sendController.getInputSuggestedPostInfo(replyInfo),
-                    // endregion
                     silent
-                  );
-                  // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
-                  tdlib.sendMessage(chatId, sendContext.outgoingTopic, replyTo,
-                  // endregion
-                    finalSendOptions,
-                    content,
-                    null
-                  );
+                  ));
                 },
                 null, null);
             } else {
-              TdApi.MessageSendOptions sendOptions = Td.newSendOptions(
-                // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
+              send.runWithData(Td.newSendOptions(
                 sendController.getInputSuggestedPostInfo(replyInfo),
-                // endregion
                 silent
-              );
-              // region @MadeByLLM("gpt-6-astra", id = "forum-topics", ref = "PR #1095")
-              tdlib.sendMessage(chatId, sendContext.outgoingTopic, replyTo, sendOptions, content);
-              // endregion
+              ));
             }
-          });
+          }));
         });
         // read and display inputContentInfo asynchronously.
         // call inputContentInfo.releasePermission() as needed.
@@ -1869,6 +1954,89 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
         return true;  // return true if succeeded
       };
     return wrapCodeBlocks(InputWrapperWrapper.createWrapper(ic, editorInfo, callback));
+  }
+
+  private final class KeyboardInsertion {
+    private final @Nullable TdlibSendQueue.Slot slot;
+    private final @Nullable InputContentInfoCompat permission;
+    private volatile boolean isCancelled;
+    private volatile @Nullable GifGenerationInfo.KeyboardGif gif;
+
+    KeyboardInsertion (@Nullable TdlibSendQueue.Slot slot,
+                       @Nullable InputContentInfoCompat permission) {
+      this.slot = slot;
+      this.permission = permission;
+    }
+
+    void finish () {
+      keyboardInsertions.remove(this);
+    }
+
+    void cancelSend () {
+      finish();
+      if (permission != null) {
+        permission.releasePermission();
+      }
+      if (slot != null) {
+        tdlib.sendQueue().cancel(slot);
+      }
+    }
+  }
+
+  private final Set<KeyboardInsertion> keyboardInsertions =
+    Collections.synchronizedSet(new HashSet<>());
+
+  public void cancelKeyboardInsertions () {
+    List<KeyboardInsertion> insertions;
+    synchronized (keyboardInsertions) {
+      insertions = new ArrayList<>(keyboardInsertions);
+    }
+    List<GifGenerationInfo.KeyboardGif> gifs = new ArrayList<>();
+    for (KeyboardInsertion insertion : insertions) {
+      insertion.isCancelled = true;
+      GifGenerationInfo.KeyboardGif keyboardGif = insertion.gif;
+      if (keyboardGif != null) {
+        gifs.add(keyboardGif);
+      }
+    }
+    tdlib.filegen().cancelBeforeSending(gifs);
+    for (KeyboardInsertion insertion : insertions) {
+      insertion.cancelSend();
+    }
+  }
+
+  private static final long NAVIGATION_CHECK_DELAY_MS = 50;
+
+  private static void afterNavigation (MessagesController controller, Runnable after) {
+    // A chat swiped back may close or stay, which is known once the navigation stops
+    if (controller.context().navigation().isAnimating()) {
+      UI.post(() -> afterNavigation(controller, after), NAVIGATION_CHECK_DELAY_MS);
+    } else {
+      after.run();
+    }
+  }
+
+  private static boolean isChatOpen (MessagesController controller, long chatId,
+                                     @Nullable TdApi.MessageTopic topicId) {
+    // A closed chat keeps its controller for the next one: only the stack tells it's gone
+    NavigationStack stack = controller.context().navigation().getStack();
+    return !controller.isDestroyed() && stack.indexOf(controller) != -1 &&
+      controller.compareChat(chatId, topicId);
+  }
+
+  private static boolean isTransparentImage (Uri uri, int width, int height) {
+    BitmapFactory.Options options = new BitmapFactory.Options();
+    options.inSampleSize = Math.max(1, Integer.highestOneBit(Math.max(width, height) / 256));
+    Bitmap bitmap = null;
+    try (InputStream is = UI.getContext().getContentResolver().openInputStream(uri)) {
+      bitmap = BitmapFactory.decodeStream(is, null, options);
+      return bitmap != null && U.hasTransparentPixels(bitmap);
+    } catch (Throwable t) {
+      Log.e("Unable to read image", t);
+      return false;
+    } finally {
+      U.recycle(bitmap);
+    }
   }
 
   // Send by enter
@@ -2211,7 +2379,7 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
       this.newLineAt = -1;
       if (newLineAt != -1 && !CodeBlockSpan.leaveOnNewLine(text, codeBlocks, newLineAt) &&
         CodeBlockSpan.leaveBeforeOnNewLine(text, codeBlocks, newLineAt) &&
-        getSelectionStart() == newLineAt + 1 && getSelectionEnd() == newLineAt + 1) {
+        isCursorAt(newLineAt + 1)) {
         setSelection(newLineAt);
       }
       if (CodeBlockSpan.updateBlocks(text, codeBlocks, allowNew, changedStart, changedEnd)) {
@@ -2442,10 +2610,13 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
         return;
       }
       // Where it was, not on the code of the block
-      final int selectionStart = getSelectionStart();
-      final int selectionEnd = getSelectionEnd();
+      final TextSelection selection = getTextSelection();
+      final int selectionStart = selection != null ? selection.start : -1;
+      final int selectionEnd = selection != null ? selection.end : -1;
       setSpan(start, getText().getSpanEnd(block.entitySpan), codeBlockType(language));
-      setSelection(selectionStart, selectionEnd);
+      if (selectionStart != -1) {
+        setSelection(selectionStart, selectionEnd);
+      }
     });
   }
 
@@ -2583,14 +2754,20 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
     isCodeHeaderTouch = false;
   }
 
+  private boolean isCursorAt (int offset) {
+    final TextSelection selection = getTextSelection();
+    return selection != null && selection.isEmpty() && selection.start == offset;
+  }
+
   private boolean deleteBeforeCodeBlock () {
     // A block never joins the line before it
     final Editable text = getText();
-    final int start = getSelectionStart();
-    if (text == null || start != getSelectionEnd() ||
-      CodeBlockSpan.findAt(text, codeBlocks, start) == null) {
+    final TextSelection selection = getTextSelection();
+    if (text == null || selection == null || !selection.isEmpty() ||
+      CodeBlockSpan.findAt(text, codeBlocks, selection.start) == null) {
       return false;
     }
+    final int start = selection.start;
     if (start > 0 && text.charAt(start - 1) == '\n') {
       if (start == 1) {
         text.delete(0, 1);
@@ -2856,6 +3033,12 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
     if (currentActionMode == null) {
       return isFieldTouchDown || isSelectionModePending;
     }
+    final TextSelection selection = getTextSelection();
+    if (selection == null) {
+      return true;
+    }
+    final int selectionStart = selection.start;
+    final int selectionEnd = selection.end;
     if (!isSelectionHandleSizeKnown) {
       final TypedArray handles = getContext().obtainStyledAttributes(new int[] {
         android.R.attr.textSelectHandleRight
@@ -2872,7 +3055,7 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
     final Rect rect = selectionCoverRect;
     for (int i = 0; i < 2; i++) {
       final boolean isStart = i == 0;
-      final int offset = isStart ? getSelectionStart() : getSelectionEnd();
+      final int offset = isStart ? selectionStart : selectionEnd;
       final int line = layout.getLineForOffset(offset);
       final boolean isRtlChar = layout.isRtlCharAt(isStart ? offset : Math.max(offset - 1, 0));
       final boolean isRtlParagraph = layout.getParagraphDirection(line) == Layout.DIR_RIGHT_TO_LEFT;
@@ -2892,11 +3075,9 @@ public class InputView extends NoClipEditText implements InlineSearchContext.Cal
       getLocationOnScreen(quoteTutorialLocation);
       final int viewTop = quoteTutorialLocation[1];
       final int textTop = viewTop + getPaddingTop() - getScrollY();
-      final int start = Math.min(getSelectionStart(), getSelectionEnd());
-      final int end = Math.max(getSelectionStart(), getSelectionEnd());
       final int contentBottom = textTop + selectionHandleHeight +
-        layout.getLineBottom(layout.getLineForOffset(end));
-      int contentTop = textTop + layout.getLineTop(layout.getLineForOffset(start));
+        layout.getLineBottom(layout.getLineForOffset(selectionEnd));
+      int contentTop = textTop + layout.getLineTop(layout.getLineForOffset(selectionStart));
       if (contentBottom < viewTop || contentTop > viewTop + getHeight()) {
         // Hidden while the selection is out of the field
         return false;

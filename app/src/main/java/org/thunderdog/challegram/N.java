@@ -73,13 +73,16 @@ public final class N {
   public static native void onSurfaceChanged (int a_width_px, int a_height_px, float a_scale_factor, int a1);
 
   // gif.c
-  public static final int DECODER_METADATA_ARRAY_SIZE = 5;
+  public static final int DECODER_METADATA_ARRAY_SIZE = 6;
   public static native long createDecoder (
     String path,
     long[] metadata,
     double startMediaTimestamp,
     // The longest side to play, 0 for animations
-    int maxSourceSize
+    int maxSourceSize,
+    // Transparent pixels of a GIF kept, as stickers show them, or black, as the server makes them
+    // in the MP4 of an animation
+    boolean keepsTransparency
   );
   public static native long createLottieDecoder (String path, String jsonData, double[] metadata, int fitzpatrickType);
   public static native void getLottieSize (long ptr, int[] size);
@@ -92,6 +95,16 @@ public final class N {
   public static native boolean isVideoBroken (long ptr);
   public static native boolean seekVideoToStart (long ptr);
   public static native boolean decodeLottieFirstFrame (String path, String jsonData, Bitmap bitmap);
+
+  // encoders.cpp
+  public static native long createWebmWriter (String path, int width, int height);
+  public static native boolean writeWebmFrame (long ptr, byte[] frame, byte[] alpha,
+                                               long timestampMs, long durationMs,
+                                               boolean isKeyFrame);
+  public static native boolean finishWebmWriter (long ptr, boolean save);
+  public static native boolean copyBitmapToYuv (Bitmap bitmap, ByteBuffer y, int yRowStride,
+                                                ByteBuffer u, ByteBuffer v, int uvRowStride,
+                                                int uvPixelStride);
 
   // TODO remove rendering, because it is no longer used
   // audio.c
@@ -162,6 +175,10 @@ public final class N {
     }
   }
   public static native String toHexString (byte[] array);
+  public static native long createVp9Encoder (int width, int height, int bitRate);
+  public static native int encodeVp9Frame (long ptr, Bitmap bitmap, long timestampMs,
+                                           long durationMs, byte[][] frame);
+  public static native void destroyVp9Encoder (long ptr);
 
   private static boolean loaded;
 

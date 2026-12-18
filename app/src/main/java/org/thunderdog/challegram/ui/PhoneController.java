@@ -76,6 +76,7 @@ import org.thunderdog.challegram.tool.Views;
 import org.thunderdog.challegram.util.CustomTypefaceSpan;
 import org.thunderdog.challegram.util.NoUnderlineClickableSpan;
 import org.thunderdog.challegram.util.StringList;
+import org.thunderdog.challegram.util.TextSelection;
 import org.thunderdog.challegram.util.text.Highlight;
 import org.thunderdog.challegram.widget.MaterialEditTextGroup;
 import org.thunderdog.challegram.widget.NoScrollTextView;
@@ -588,6 +589,9 @@ public class PhoneController extends EditBaseController<Void> implements Setting
         codeView.setText(selectedCallingCode);
         MaterialEditTextGroup numberView = (MaterialEditTextGroup) group.getChildAt(2);
         numberView.setText(enteredPhoneNumber);
+        if (isInProgress()) {
+          setPhoneFieldsBlocked(true);
+        }
       }
     };
     adapter.setLockFocusOn(this, mode != MODE_ADD_CONTACT);
@@ -741,8 +745,9 @@ public class PhoneController extends EditBaseController<Void> implements Setting
         updateDoneState();
       }
       showError(null);
-      if (!isSettingDetectedCode && text.length() == 4 &&
-        codeView.getEditText().getSelectionEnd() == text.length()) {
+      final TextSelection selection = codeView.getEditText().getTextSelection();
+      if (!isSettingDetectedCode && text.length() == 4 && selection != null &&
+        selection.end == text.length()) {
         Keyboard.show(numberView.getEditText());
       }
     } else if (inputId == R.id.login_phone) {
@@ -1290,10 +1295,16 @@ public class PhoneController extends EditBaseController<Void> implements Setting
   @Override
   protected void onProgressStateChanged (boolean inProgress) {
     countryView.setBlockedText(inProgress ? countryView.getText().toString() : null);
-    numberView.setBlockedText(inProgress ? numberView.getText().toString() : null);
-    codeView.setBlockedText(inProgress ? codeView.getText().toString() : null);
+    setPhoneFieldsBlocked(inProgress);
     if (mode != MODE_ADD_CONTACT) {
       setStackLocked(inProgress);
+    }
+  }
+
+  private void setPhoneFieldsBlocked (boolean isBlocked) {
+    if (numberView != null && codeView != null) {
+      numberView.setBlockedText(isBlocked ? numberView.getText().toString() : null);
+      codeView.setBlockedText(isBlocked ? codeView.getText().toString() : null);
     }
   }
 
