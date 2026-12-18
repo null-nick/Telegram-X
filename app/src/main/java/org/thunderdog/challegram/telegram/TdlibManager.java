@@ -1814,10 +1814,21 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     }
   }
 
-  public void processPushOrSync (long pushId, int accountId, String payload,  @Nullable Runnable after) {
-    performTdlibTask(pushId, accountId, Tdlib.StartReason.PUSH, (account, onDone) ->
-      account.tdlib(Tdlib.StartReason.PUSH).processPushOrSync(pushId, payload, onDone),
-      Config.MAX_RUNNING_TDLIBS, null, after);
+  public void processPushOrSync (
+    long pushId,
+    int accountId,
+    @Nullable String payload,
+    @Nullable Runnable after
+  ) {
+    performTdlibTask(pushId, accountId, Tdlib.StartReason.PUSH, (account, onDone) -> {
+      Tdlib tdlib = account.tdlib(Tdlib.StartReason.PUSH);
+      if (payload == null) {
+        tdlib.giveNetwork("Simple Push");
+        tdlib.sync(pushId, onDone, true, true);
+      } else {
+        tdlib.processPushOrSync(pushId, payload, onDone);
+      }
+    }, Config.MAX_RUNNING_TDLIBS, null, after);
   }
 
   public void cleanupLoggedOutAccounts () {

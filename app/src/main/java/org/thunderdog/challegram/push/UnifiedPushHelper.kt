@@ -9,7 +9,6 @@ import org.thunderdog.challegram.unsorted.Settings
 import org.unifiedpush.android.connector.UnifiedPush
 import tgx.bridge.PushManagerBridge
 import tgx.bridge.TokenRetrieverListener
-import java.nio.charset.StandardCharsets
 import java.util.concurrent.CopyOnWriteArrayList
 
 object UnifiedPushHelper {
@@ -91,18 +90,6 @@ object UnifiedPushHelper {
 
   fun handleUnregistered(error: String?) {
     notifyError(error ?: "UNREGISTERED", null)
-  }
-
-  fun handleMessage(context: Context, message: ByteArray, sentTime: Long, ttl: Int) {
-    AppContext.init(context.applicationContext)
-    val payload = try {
-      String(message, StandardCharsets.UTF_8)
-    } catch (t: Throwable) {
-      Log.e("UnifiedPush payload decode failed", t)
-      ""
-    }
-    val payloadMap = hashMapOf<String, Any>("p" to payload)
-    PushManagerBridge.onMessageReceived(context.applicationContext, payloadMap, sentTime, ttl)
   }
 
   fun resolveDistributorName(context: Context, packageName: String?): String? {

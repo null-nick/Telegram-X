@@ -78,13 +78,37 @@ public class PushProcessor {
     }
   }
 
-  public void processPush (long pushId, String payload, long sentTime, int ttl) {
+  public void processSimplePush () {
+    long pushId = Settings.instance().newPushId();
+    trackPush(System.currentTimeMillis(), 0);
+    // A Simple Push signal has no receiver ID. Sync all accounts within the broadcast budget.
+    int accountId = TdlibAccount.NO_ID;
+    long deadline = SystemClock.elapsedRealtime() + 8000;
+    TdlibManager.instanceForAccountId(accountId, Tdlib.StartReason.PUSH).runWithWakeLock(manager -> {
+      CountDownLatch done = new CountDownLatch(1);
+      manager.processPushOrSync(pushId, accountId, null, done::countDown);
+      try {
+        long remaining = deadline - SystemClock.elapsedRealtime();
+        if (done.await(remaining, TimeUnit.MILLISECONDS)) {
+          return;
+        }
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      SyncTask.schedule(pushId, accountId);
+    });
+  }
+
+  private void trackPush (long sentTime, int ttl) {
     boolean wasReceivingPushMessages = Settings.instance().isReceivingPushMessages();
     Settings.instance().trackPushMessageReceived(sentTime, System.currentTimeMillis(), ttl);
     if (wasReceivingPushMessages != Settings.instance().isReceivingPushMessages()) {
       SyncHelper.updatePeriodicSync(context);
     }
+  }
 
+  public void processPush (long pushId, String payload, long sentTime, int ttl) {
+    trackPush(sentTime, ttl);
     final int accountId = determineAccountId(pushId, payload, sentTime);
     if (accountId == TdlibAccount.NO_ID && (StringUtils.isEmpty(payload) || payload.equals("{}") || payload.equals("{\"badge\":\"0\"}"))) {
       TDLib.Tag.notifications(pushId, accountId, "Empty payload: %s. Quitting task.", payload);
