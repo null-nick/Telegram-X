@@ -20,6 +20,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.MainScope
+import org.thunderdog.challegram.core.Background
 import org.thunderdog.challegram.push.FirebaseDeviceTokenRetriever
 import org.thunderdog.challegram.push.UnifiedPushDeviceTokenRetriever
 import org.thunderdog.challegram.service.PushHandler
@@ -79,7 +80,14 @@ class BaseApplication : TgxApplication(), Configuration.Provider {
       TelegramXExtension.configure(this, retriever)
     }
     if (BuildConfig.FIREBASE_MESSAGING_ENABLED && FirebaseApp.initializeApp(this) != null) {
-      FirebaseMessaging.getInstance().isAutoInitEnabled = retriever is FirebaseDeviceTokenRetriever
+      val messaging = FirebaseMessaging.getInstance()
+      val enableFirebase = retriever is FirebaseDeviceTokenRetriever
+      // Enabling FCM can block on the installation ID. Serialize changes in selection order.
+      Background.instance().post {
+        if (messaging.isAutoInitEnabled != enableFirebase) {
+          messaging.isAutoInitEnabled = enableFirebase
+        }
+      }
     }
   }
 
